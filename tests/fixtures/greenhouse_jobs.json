@@ -1,0 +1,13 @@
+{
+  "jobs": [{
+    "id": 42,
+    "internal_job_id": 88,
+    "title": "Research Engineer",
+    "absolute_url": "https://example.org/jobs/42",
+    "location": {"name": "Chicago"},
+    "departments": [{"name":"Research"}],
+    "content": "&lt;p&gt;R&amp;amp;D&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Python&lt;/li&gt;&lt;/ul&gt;",
+    "updated_at": "2026-01-01T08:00:00-06:00"
+  }],
+  "meta": {"total": 1}
+}

@@ -1,6 +1,6 @@
 # Job Scout roadmap
 
-**Status** — Phase 0 in progress. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
+**Status** — Phases 0 and 1 implemented locally, pending review. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
 
 Each phase builds on the preceding one. Phase 5 completes the local MVP. Sheets and scheduled runs remain optional. Before closing a phase, update usage documentation, add automated tests for new behavior, run the relevant suite and record limitations. Keep default tests offline and free of credentials.
 
@@ -8,9 +8,9 @@ Each phase builds on the preceding one. Phase 5 completes the local MVP. Sheets 
 
 - [x] Initialize the public repository with a README and Python ignore rules.
 - [x] Document requirements, privacy boundaries and delivery milestones.
-- [ ] Establish a typed Python package, command-line entry point, development setup and offline test suite.
-- [ ] Document the supported Python version and review proposed dependencies before adoption.
-- [ ] Add synthetic fixtures and a fictional public configuration template. Check that real preferences, records and secrets remain ignored.
+- [x] Establish a typed Python package, command-line entry point, development setup and offline test suite.
+- [x] Document the supported Python version and review proposed dependencies before adoption.
+- [x] Add synthetic fixtures and a fictional public configuration template. Check that real preferences, records and secrets remain ignored.
 
 **Exit check** — A fresh checkout can run the initial tests without network access or private configuration.
 
@@ -18,10 +18,10 @@ Each phase builds on the preceding one. Phase 5 completes the local MVP. Sheets 
 
 Covers FR-001, FR-006, FR-015 and FR-016.
 
-- [ ] Document permitted use, retention, attribution and request limits before any live checks.
-- [ ] Define the common record and implement a Greenhouse adapter for one configured board.
-- [ ] Display normalized results and a sanitized run summary in the terminal.
-- [ ] Test missing fields, malformed records, timeouts, throttling and denied access with synthetic responses.
+- [x] Document permitted use, retention, attribution and request limits before any live checks.
+- [x] Define the common record and implement a Greenhouse adapter for one configured board.
+- [x] Display normalized results and a sanitized run summary in the terminal.
+- [x] Test missing fields, malformed records, timeouts, throttling and denied access with synthetic responses.
 
 **Exit check** — An opt-in run against a permitted public board displays normalized openings. Offline tests distinguish a complete empty result from a failed request.
 

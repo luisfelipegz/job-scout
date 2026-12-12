@@ -1,6 +1,6 @@
 # Job Scout requirements
 
-**Status** — Approved design, pending implementation. The [roadmap](ROADMAP.md) defines delivery order and release checks.
+**Status** — Approved design. See the roadmap for implementation progress. The [roadmap](ROADMAP.md) defines delivery order and release checks.
 
 ## Purpose and scope
 
