@@ -364,6 +364,43 @@ def test_pilot_integration(
     assert db.execute("select count(*) from observations").fetchone()[0] == 1
     assert live.total_changes == 0
 
+    # A later production import must not create a second pilot identity.
+    import argparse
+    from dataclasses import asdict
+
+    from job_scout.daily import load_settings
+
+    live.execute("PRAGMA query_only=OFF")
+    job = normalize(SMART, "Lab", raw).job
+
+    settings = load_settings(
+        argparse.Namespace(
+            profile=Path("private/profile.toml"),
+            search=Path("private/search.toml"),
+            priority=None,
+        )
+    )
+    assessed = settings.assess(job)
+    live.execute(
+        "INSERT INTO jobs VALUES(7,?,0,?,?,?, 'none')",
+        (
+            day,
+            json.dumps(asdict(job)),
+            json.dumps(
+                {"priority": asdict(assessed.priority), "fit": asdict(assessed.fit)}
+            ),
+            assessed.queue,
+        ),
+    )
+    live.execute("PRAGMA query_only=ON")
+    result = analyze(db, live, PLAN, day, False, legacy_review=False)
+    assert result["added"]["n"] == 0 and result["after"]["n"] == 1
+    assert result["health"][SMART]["duplicates"] == 1
+    assert (
+        db.execute("SELECT job FROM observations WHERE external='123'").fetchone()[0]
+        < 0
+    )
+
 
 def test_diversify() -> None:
     from job_scout.expansion.analysis import rank

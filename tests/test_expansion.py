@@ -91,7 +91,7 @@ def test_tags_and_category_recovery() -> None:
 
 
 def test_concurrent_provider_lanes() -> None:
-    barrier = Barrier(3, timeout=5)
+    barrier = Barrier(len(PROVIDERS), timeout=5)
     lock = Lock()
     calls: Counter[str] = Counter()
     running: set[str] = set()
@@ -116,7 +116,7 @@ def test_concurrent_provider_lanes() -> None:
                 ]
             )
         )
-    assert len(results) == 6 and all(
+    assert len(results) == 2 * len(PROVIDERS) and all(
         result.status == "complete" for _, result in results
     )
     assert set(calls.values()) == {2}

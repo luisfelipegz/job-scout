@@ -1,6 +1,6 @@
 # Job Scout
 
-Job Scout lists public openings from Greenhouse, Lever and Ashby boards in the terminal. It converts job descriptions to plain text and reports incomplete feeds. Version 0.5.0 adds a manual local daily search, SQLite history and application tracking. Without a profile, jobs stay in provider order.
+Job Scout lists public openings from Greenhouse, Lever, Ashby and SmartRecruiters boards in the terminal. It converts job descriptions to plain text and reports incomplete feeds. Version 0.5.0 adds a manual local daily search, SQLite history and application tracking. Without a profile, jobs stay in provider order.
 
 ## Local setup
 
@@ -41,7 +41,7 @@ mkdir -p private
 cp -n examples/config.example.toml private/config.toml
 ```
 
-Replace the contents of the private copy with one entry per employer. For example, to try three public boards use the following settings.
+Replace the contents of the private copy with one entry per employer. For example, to try public boards use the following settings.
 
 ```toml
 [[companies]]
@@ -59,6 +59,12 @@ name = "Ashby"
 provider = "ashby"
 board_id = "ashby"
 enabled = true
+
+[[companies]]
+name = "SmartRecruiters"
+provider = "smartrecruiters"
+board_id = "SmartRecruiters"
+enabled = false
 ```
 
 Use the board slug from the employer's hosted careers URL, preserving case. Enter letters, digits, underscores or hyphens only. Check the provider and slug with the employer. Local validation checks syntax, supported providers and duplicate provider/board pairs before any request. Only the remote service can confirm that a board exists.
@@ -74,8 +80,9 @@ Review each employer's terms and provider documentation before running. Use perm
 | [Greenhouse](https://docs.greenhouse.io/job-board.html) | job-boards.greenhouse.io | One list request with HTML content. Update timestamps never stand in for publication dates. |
 | [Lever](https://github.com/lever/postings-api) | jobs.lever.co | Global API only. Request 100 jobs at a time using skip and limit. Stop on a short page. A repeated page or the 100-page safety cap flags an incomplete result. Creation time is not a publication date. |
 | [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) | jobs.ashbyhq.com | One board request. Exclude unlisted roles before counting. Require explicit listing status and use the last published timestamp when supplied. |
+| [SmartRecruiters](https://developers.smartrecruiters.com/docs/endpoints) | jobs.smartrecruiters.com | US public index, then active details selected across eight career areas. Counts cover the selected scope. Release dates may reflect reposting. |
 
-No universal read quota is assumed. The standalone search runs sequentially with one second between boards and pages and a ten-second timeout per network operation. The daily pilot uses [bounded provider concurrency and resumable board checkpoints](docs/DAILY.md#discovery-and-source-monitoring). Standalone searches retry once for transport failures, HTTP 429 and selected server errors. Honor numeric Retry-After delays up to ten seconds and stop for longer, date-based or invalid instructions. Stop on access denial. Observe provider limits before rerunning.
+No universal read quota is assumed. The standalone search runs sequentially with one second between boards and Lever pages, 0.65 seconds between SmartRecruiters requests and a ten-second timeout per network operation. The daily pilot uses [bounded provider concurrency and resumable board checkpoints](docs/DAILY.md#discovery-and-source-monitoring). Standalone searches retry once for transport failures, HTTP 429 and selected server errors. Honor numeric Retry-After delays up to ten seconds and stop for longer, date-based or invalid instructions. Stop on access denial. Observe provider limits before rerunning.
 
 Job data stays in memory until exit. Avoid saving terminal output to shared logs. Delete saved copies when no longer needed. Keep private preferences and records under `private/`, credentials in `credentials/` and future secrets in environment variables or GitHub Actions secrets.
 

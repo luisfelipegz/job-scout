@@ -187,7 +187,19 @@ def batches(
     db: sqlite3.Connection, companies: list[Company], offline: bool
 ) -> Iterator[tuple[Company, FetchResult]]:
     if not offline:
-        yield from retrieve(companies)
+        scoped = []
+        for company in companies:
+            if company.provider == "smartrecruiters":
+                keys = frozenset(
+                    k
+                    for (k,) in db.execute(
+                        "SELECT external_id FROM jobs WHERE source=? AND board=? AND misses<2",
+                        (company.provider, company.board_id),
+                    )
+                )
+                company = replace(company, tracked_ids=keys)
+            scoped.append(company)
+        yield from retrieve(scoped)
         return
     for company in companies:
         jobs = tuple(

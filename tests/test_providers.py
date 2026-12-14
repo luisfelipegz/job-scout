@@ -52,7 +52,7 @@ def fetch(provider: str, *responses: httpx.Response) -> FetchResult:
     return result
 
 
-@pytest.mark.parametrize("provider", list(PROVIDERS))
+@pytest.mark.parametrize("provider", list(ROWS))
 def test_contract(provider: str) -> None:
     def feed(rows: list[object]) -> FetchResult:
         return fetch(

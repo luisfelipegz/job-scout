@@ -102,6 +102,7 @@ def analyze(
     ambiguous = {}
     listings, health = inputs(db, day)
     baseline = set()
+    production = set()
     tracked = {
         int(k)
         for state in live.execute("SELECT state FROM sheet_sync")
@@ -112,6 +113,15 @@ def analyze(
     ).fetchone():
         tracked.update(
             r[0] for r in live.execute("SELECT id FROM jobs WHERE feedback!='unseen'")
+        )
+    if live.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='historical_apps'"
+    ).fetchone():
+        tracked.update(
+            k
+            for (k,) in live.execute(
+                "SELECT job FROM historical_apps WHERE job IS NOT NULL"
+            )
         )
     prior = {
         r[0]
@@ -133,6 +143,7 @@ def analyze(
         item = Listing(job, "recent" if recent else "unverified", original=job.url)
         key = row["id"]
         baseline.add(key)
+        production.add((job.source, job.board_id, job.job_id))
         if not db.execute("SELECT 1 FROM identities WHERE id=?", (key,)).fetchone():
             identify(db, item, row["last_seen"][:10], row["last_seen"], key)
             if key % 100 == 0:
@@ -164,8 +175,13 @@ def analyze(
             )
     db.commit()
     for item, stamp in listings:
-        key, suspects = identify(db, item, day, stamp)
         stats = health[item.job.source]
+        # The same source ID may already have a negative historical pilot ID.
+        # Count it only in the live baseline, leaving the archive intact.
+        if (item.job.source, item.job.board_id, item.job.job_id) in production:
+            stats["duplicates"] += 1
+            continue
+        key, suspects = identify(db, item, day, stamp)
         if suspects:
             ambiguous[str(key)] = suspects
         if key in baseline or key in items:

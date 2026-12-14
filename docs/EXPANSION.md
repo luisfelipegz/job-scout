@@ -1,5 +1,7 @@
 # V-H1 discovery experiment
 
+**V-H4 update.** SmartRecruiters is also available through [normal daily discovery](DAILY.md#smartrecruiters-in-production). The design notes below describe the historical pilot. The independent collector still uses private sidecar storage. Daily runs request fresh data and never import pilot scores or review IDs. An exact provider, board and posting ID already in production counts only once in expansion reports.
+
 ## Checkpoint 1 · audit before expansion
 
 On 14 December the read-only snapshot had 3,662 last-seen postings from

@@ -43,6 +43,7 @@ HOSTS = {
     },
     "lever": {"jobs.lever.co"},
     "ashby": {"jobs.ashbyhq.com"},
+    "smartrecruiters": {"jobs.smartrecruiters.com"},
 }
 
 
@@ -121,7 +122,13 @@ def observe(
         and url.netloc in HOSTS[job.source]
         and len(path) >= 2
         and path[0].casefold() == job.board_id.casefold()
-        and path[-1] == job.job_id
+        and (
+            path[-1] == job.job_id
+            or (
+                job.source == "smartrecruiters"
+                and path[-1].startswith(job.job_id + "-")
+            )
+        )
     ):
         db.execute(
             """UPDATE sources SET careers_url=?,verified_at=?

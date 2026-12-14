@@ -17,6 +17,8 @@ class Company:
     provider: str = "greenhouse"
     aliases: tuple[str, ...] = ()
     areas: tuple[str, ...] = ()
+    # Operational input only. Keep following previously selected postings after title edits.
+    tracked_ids: frozenset[str] = frozenset()
 
 
 def load_companies(path: Path) -> list[Company]:
@@ -59,13 +61,15 @@ def load_companies(path: Path) -> list[Company]:
             "greenhouse",
             "lever",
             "ashby",
+            "smartrecruiters",
         ):
             raise ConfigError(f"Invalid provider in company #{i}.")
         if not isinstance(enabled, bool):
             raise ConfigError(f"Invalid enabled flag in company #{i}.")
-        if (provider, board) in seen:
+        identity = board.casefold() if provider == "smartrecruiters" else board
+        if (provider, identity) in seen:
             raise ConfigError(f"Duplicate board in company #{i}.")
-        seen.add((provider, board))
+        seen.add((provider, identity))
         aliases = row.get("aliases", [])
         areas = row.get("areas", [])
         if not isinstance(aliases, list) or not all(

@@ -153,3 +153,46 @@ The first database open adds a publication table from cached employer fields. Th
 Only high-confidence Priority postings within 72 hours qualify for Apply ASAP. Within each section, ordering uses application priority plus the bonus, then the unadjusted priority and technical tie breakers. A recent Review or Audit job cannot jump into Priority. Days are elapsed 24-hour intervals.
 
 Optionally copy [the example](../examples/freshness.example.toml) to `private/freshness.toml` or pass `--freshness PATH` to the daily command. The maximum bonus scales all bands proportionally from 0 to 10 points. The ASAP window accepts 0 to 72 whole hours. Set both values to zero for the original suitability ordering.
+
+## SmartRecruiters in production
+
+Add a `[[companies]]` entry with `provider = "smartrecruiters"`, the verified
+company identifier as `board_id`, and the employer name. Keep the identifier
+and case stable. Use `python -m job_scout daily` without `--sync-leads` for
+local discovery. No pilot collection, OAuth grant or Sheets write is needed.
+Use `daily --monitor` for the current distribution and `registry` for health.
+
+The adapter uses the [public company Posting API](https://developers.smartrecruiters.com/docs/endpoints)
+listed under [no authentication](https://developers.smartrecruiters.com/docs/authentication).
+It follows the V-H1 US scope and interleaves title candidates from all eight
+areas. The packaged phrases mirror the public example. The example TOML
+controls the separate pilot only. Matching here determines which details to
+download. Normal discovery, employment checks, fit-v3 and priority run on each
+accepted detail. Jobs with unconventional titles can be missed. Previously
+selected active or once-missing IDs are rechecked even after title changes.
+
+* One provider lane spaces starts by at least 0.65 seconds. The local limits
+  are 30 pages of 100 index entries and 100 selected details per employer.
+  Larger detail pools rotate daily in UTC and are marked partial. Requests
+  use the daily retry and cooldown policy. The limits are local safeguards.
+* Inconsistent pagination fails the board. Invalid or inaccessible details
+  mark it partial. Neither result advances missing counters. Explicitly
+  closed postings are skipped. Stored source counts cover the selected
+  details, so a complete run can return fewer jobs than an employer index.
+* Only public, active US postings with matching company ID, posting ID,
+  description and employer posting URL are accepted. Conflicting structured
+  office restrictions are held out. A release date alone never creates a
+  publication date or Apply ASAP flag.
+* Source rows retain individual IDs and events. Verified duplicates share
+  recommendation suppression. Equal titles alone do not establish identity.
+  Monitor concentration after adding boards and compare the new cohort
+  separately from openings and closures at existing employers.
+
+### Other platforms
+
+[Workday Recruiting](https://developer.workday.com/rest-api-explorer/docs/recruiting/v4)
+has a documented API, but this project has no verified tenant authorization or
+approved employer feed. The [iCIMS Job Portal API](https://developer-community.icims.com/applications/applicant-tracking/job-portal)
+uses customer and portal identifiers and authenticated requests. Both remain
+disabled pending specific permission and access. Do not infer a data license
+from a public careers page or use undocumented browser endpoints.

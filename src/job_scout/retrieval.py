@@ -12,7 +12,7 @@ from job_scout.models import FetchResult
 from job_scout.providers import PROVIDERS
 from job_scout.providers.common import DailyClient, failure
 
-INTERVAL = {"greenhouse": 1.0, "ashby": 1.0, "lever": 1.5}
+INTERVAL = {"greenhouse": 1.0, "ashby": 1.0, "lever": 1.5, "smartrecruiters": 0.65}
 
 
 class Pacer:
