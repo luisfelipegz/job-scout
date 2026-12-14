@@ -432,3 +432,14 @@ def test_conflicting_first_publication_requires_review(
         assert main(["daily", "--current"]) == 0
     output = capsys.readouterr().out
     assert "confidence conflicting" in output and "Apply ASAP (1)" not in output
+
+
+def test_optional_sheets_failure_keeps_local_discovery() -> None:
+    with (
+        patch.dict(PROVIDERS, {"lever": lambda *_: feed(ONE)}),
+        patch("job_scout.sheets.cli.main", side_effect=OSError),
+    ):
+        assert main(["daily", "--sync-leads"]) == 0
+    with database() as db:
+        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 1
+        assert db.execute("SELECT digest FROM runs").fetchone()[0]

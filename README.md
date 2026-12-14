@@ -28,6 +28,10 @@ python -m job_scout daily --last
 
 The first command retrieves enabled boards, updates private SQLite history and prints both fit-v3 queues. The second replays the most recent live digest offline. See the [pilot guide and fictional digest](docs/DAILY.md) for setup, tracking, backups and failure handling.
 
+## Optional Google Sheets tracker
+
+See [desktop OAuth setup and the read-only preview](docs/SHEETS.md). The leads queue is separate from actual submissions. The first sync and every application addition or link require explicit approval. The live pilot verified lead IDs, historical records and repeat synchronization.
+
 ## Configure companies
 
 Use a private TOML file. The [example](examples/config.example.toml) uses fictional boards for offline tests.

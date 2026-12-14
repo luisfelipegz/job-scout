@@ -113,13 +113,17 @@ def show_ranked(
 
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] == "sheets":
+        from job_scout.sheets.cli import main as sheets
+
+        return sheets(arguments[1:])
     if arguments and arguments[0] in ("daily", "history", "track", "registry"):
         from job_scout.daily import main as pilot
 
         return pilot(arguments)
     parser = argparse.ArgumentParser(
         description="List public job boards.",
-        epilog="Local commands: daily, history, track, registry. Use COMMAND --help for options.",
+        epilog="Local commands: daily, history, track, registry, sheets. Use COMMAND --help for options.",
     )
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument(

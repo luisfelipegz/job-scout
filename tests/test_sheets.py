@@ -1,0 +1,382 @@
+"""Fictional tracker, local SQLite and a simulated atomic Sheets service."""
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from copy import deepcopy
+from dataclasses import asdict
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+import pytest
+
+from job_scout import registry, storage
+from job_scout.config import Company
+from job_scout.models import JobPosting
+from job_scout.sheets import google
+from job_scout.sheets.google import Data, Google
+from job_scout.sheets.plan import Action
+from job_scout.sheets.sync import state_for, sync
+from job_scout.sheets.workbook import HEADERS, LOG, STAGES, Book, literal
+
+KEY = "fictional-tracker"
+STAMP = "2026-01-08T12:00:00+00:00"
+APPLY = Action(1, None, "2026-01-06", "CV-X", "Research")
+
+
+def tab(title: str, i: int, headers: list[str]) -> Data:
+    return {
+        "properties": {
+            "title": title,
+            "sheetId": i,
+            "gridProperties": {"rowCount": 10},
+        },
+        "data": [
+            {
+                "rowData": [{"values": []} for _ in range(3)]
+                + [{"values": [literal(x) for x in headers]}]
+            }
+        ],
+    }
+
+
+def row(t: Data, n: int) -> list[Data]:
+    rows = t["data"][0]["rowData"]
+    while len(rows) < n:
+        rows.append({"values": []})
+    cells: list[Data] = rows[n - 1]["values"]
+    while len(cells) < 16:
+        cells.append({})
+    return cells
+
+
+def fixture_book() -> Data:
+    tabs = [
+        tab("Dashboard", 0, []),
+        tab("Applications", 1, HEADERS),
+        tab("CV Versions", 2, ["CV ID"]),
+        tab("Activity Log", 3, LOG),
+        tab("Lists", 4, []),
+    ]
+    row(tabs[0], 4)[1] = {
+        "userEnteredValue": {"formulaValue": "=COUNT(Applications!A5:A)"},
+        "effectiveValue": {"numberValue": 1},
+    }
+    row(tabs[2], 5)[0] = literal("CV-X")
+    for n in (5, 6, 7):
+        cells = row(tabs[1], n)
+        cells[0]["userEnteredFormat"] = {"numberFormat": {"type": "DATE"}}
+        cells[13] = {
+            "userEnteredValue": {"formulaValue": f'=IF(A{n}="","",TODAY()-A{n})'}
+        }
+        for c, labels in [(3, ["Research"]), (9, ["CV-X"]), (11, list(STAGES))]:
+            cells[c]["dataValidation"] = {
+                "condition": {
+                    "type": "ONE_OF_LIST",
+                    "values": [{"userEnteredValue": v} for v in labels],
+                }
+            }
+    for c, v in {
+        0: 45000,
+        1: "Previous",
+        2: "Previous role",
+        7: "https://example.org/old",
+        9: "CV-X",
+        11: "Applied",
+        14: "Keep me",
+    }.items():
+        row(tabs[1], 5)[c].update(literal(v))
+    return {"spreadsheetId": KEY, "sheets": tabs}
+
+
+class Server(Google):
+    def __init__(self) -> None:
+        self.data = fixture_book()
+        self.writes = 0
+        self.fail = False
+
+    def request(self, requests: list[Data] | None = None) -> Data:
+        if requests is None:
+            return deepcopy(self.data)
+        self.writes += 1
+        tabs = self.data["sheets"]
+        for req in requests:
+            if "addSheet" in req:
+                tabs.append(
+                    {
+                        "properties": req["addSheet"]["properties"],
+                        "data": [{"rowData": []}],
+                    }
+                )
+            if "updateCells" in req:
+                body = req["updateCells"]
+                assert body["fields"] == "userEnteredValue"
+                p = body["start"]
+                assert p["sheetId"] in (1, 5)
+                cells = row(tabs[p["sheetId"]], p["rowIndex"] + 1)
+                for i, c in enumerate(body["rows"][0]["values"], p["columnIndex"]):
+                    cells[i].update(c)
+        row(tabs[0], 4)[1]["effectiveValue"]["numberValue"] = sum(
+            bool(row(tabs[1], i)[0].get("userEnteredValue")) for i in range(5, 8)
+        )
+        if self.fail:
+            raise httpx.ReadTimeout("interrupted after commit")
+        return {}
+
+
+@pytest.fixture
+def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlite3.Connection]:
+    monkeypatch.chdir(tmp_path)
+    google.directory()
+    google.save(
+        "client.json", {"installed": {"client_id": "fixture", "client_secret": "mock"}}
+    )
+    with (
+        storage.database(tmp_path / "test.db", create=True) as conn,
+        patch("job_scout.storage.now", return_value=STAMP),
+    ):
+        registry.register(conn, [Company("Example", "example")])
+        job = JobPosting(
+            "greenhouse",
+            "example",
+            "55",
+            "Example",
+            "=Research",
+            "https://example.org/jobs/55",
+            "Boston",
+        )
+        evidence = {
+            "fit": {"score": 90, "coverage": 0.9, "components": {}},
+            "priority": {
+                "value": 81.0,
+                "authorization": {"checks": []},
+                "geo": {"factor": 1, "reason": "test"},
+            },
+            "decision": {"categories": {"ml": "role"}},
+            "reason": "ok",
+        }
+        conn.execute(
+            """INSERT INTO jobs(id,source,board,external_id,first_seen,last_seen,canonical,content_hash,posting,settings,assessment,queue)
+            VALUES(1,'greenhouse','example','55',?,?,?,'hash',?,'config',?,'priority')""",
+            (
+                STAMP,
+                STAMP,
+                storage.canonical(job.url),
+                json.dumps(asdict(job)),
+                json.dumps(evidence),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO publication VALUES(1,'2026-01-07T12:00:00+00:00',NULL,NULL,'test','high')"
+        )
+        conn.commit()
+        yield conn
+
+
+def approved(db: sqlite3.Connection, api: Server, action: Action | None = None) -> None:
+    sync(db, KEY, api, dry=True, action=action)
+    sync(db, KEY, api, approval=google.read("preview.json")["token"], action=action)
+
+
+def test_approval_and_idempotence(db: sqlite3.Connection) -> None:
+    api = Server()
+    baseline = deepcopy(api.data["sheets"])
+    with pytest.raises(ValueError, match="dry-run"):
+        sync(db, KEY, api)
+    assert not bool(api.writes)
+    approved(db, api)
+    assert baseline == api.data["sheets"][:5]
+    lead = row(api.data["sheets"][5], 2)
+    assert lead[3] == literal("=Research") and lead[12] == literal("Apply ASAP")
+    sync(db, KEY, api)
+    assert api.writes == 1
+    with patch("job_scout.storage.now", return_value="2026-01-15T00:00:00+00:00"):
+        sync(db, KEY, api)
+    assert lead[12] == literal("moderate") and lead[10] == literal(7)
+    assert list(google.ROOT.glob("backup-*.json"))
+
+
+def test_application_and_inbound_stage(db: sqlite3.Connection) -> None:
+    api = Server()
+    approved(db, api)
+    history = deepcopy(row(api.data["sheets"][1], 5))
+    with pytest.raises(ValueError, match="CV ID"):
+        sync(
+            db,
+            KEY,
+            api,
+            dry=True,
+            action=Action(1, None, "2026-01-06", "bad", "Research"),
+        )
+    approved(db, api, APPLY)
+    apps = api.data["sheets"][1]
+    assert history == row(apps, 5)
+    cells = row(apps, 6)
+    assert cells[13]["userEnteredValue"]["formulaValue"] == '=IF(A6="","",TODAY()-A6)'
+    assert "dataValidation" in cells[9] and cells[0]["userEnteredFormat"]
+    assert not cells[10] and not cells[12] and not cells[14]
+    assert Book(api.data, KEY).total == 2
+    with pytest.raises(ValueError, match="linked"):
+        sync(db, KEY, api, dry=True, action=APPLY)
+    cells[11].update(literal("Interview"))
+    cells[14].update(literal("Manual note"))
+    row(api.data["sheets"][3], 5)[:4] = [
+        literal(v) for v in [46000, "Example", "=Research", "Recruiter reply"]
+    ]
+    sync(db, KEY, api)
+    sync(db, KEY, api)
+    assert db.execute("SELECT application FROM jobs").fetchone()[0] == "interview"
+    assert (
+        db.execute(
+            "SELECT count(*) FROM events WHERE note LIKE 'Activity Log%'"
+        ).fetchone()[0]
+        == 1
+    )
+    assert cells[14] == literal("Manual note") and api.writes == 2
+    storage.track(db, 1, None, "offer", None)
+    cells[11].update(literal("Rejected"))
+    with pytest.raises(ValueError, match="Conflicting"):
+        sync(db, KEY, api)
+
+
+def test_matching_and_link(db: sqlite3.Connection) -> None:
+    api = Server()
+    existing = row(api.data["sheets"][1], 5)
+    existing[7] = literal("https://example.org/jobs/55?utm_source=web")
+    assert "Hold #1" in sync(db, KEY, api, dry=True)
+    with pytest.raises(ValueError, match="existing"):
+        sync(db, KEY, api, dry=True, action=APPLY)
+    approved(db, api, Action(1, 5))
+    assert state_for(db, KEY)["links"]["1"]["row"] == 5
+    assert Book(api.data, KEY).total == 1
+    sync(db, KEY, api)
+    assert api.writes == 1
+
+
+def test_manual_edits(db: sqlite3.Connection) -> None:
+    api = Server()
+    approved(db, api)
+    cells = row(api.data["sheets"][5], 2)
+    cells[14] = literal("Interested")
+    sync(db, KEY, api)
+    assert db.execute("SELECT feedback FROM jobs").fetchone()[0] == "interested"
+    cells[14] = literal("Applied")
+    with pytest.raises(ValueError, match="reconciliation"):
+        sync(db, KEY, api)
+    assert Book(api.data, KEY).total == 1
+    cells[3] = literal("Edited")
+    with pytest.raises(ValueError, match="edited manually"):
+        sync(db, KEY, api)
+
+
+def test_timeout_recovery(db: sqlite3.Connection) -> None:
+    api = Server()
+    api.fail = True
+    with pytest.raises(httpx.ReadTimeout):
+        approved(db, api, APPLY)
+    assert not state_for(db, KEY)
+    assert "Recovered" in sync(db, KEY, api)
+    assert api.writes == 1 and Book(api.data, KEY).total == 2
+
+
+def test_oauth_refresh(db: sqlite3.Connection) -> None:
+    google.save(
+        "token.json",
+        {
+            "client": "fixture",
+            "access_token": "expired",
+            "refresh_token": "test",
+            "expires_at": 0,
+        },
+    )
+    calls = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        calls.append(req.method)
+        if req.method == "POST":
+            return httpx.Response(200, json={"access_token": "new", "expires_in": 3600})
+        return httpx.Response(401 if len(calls) == 2 else 200, json=fixture_book())
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert Book(Google(KEY, client).request(), KEY).total == 1
+    assert calls == ["POST", "GET", "POST", "GET"]
+    assert google.read("token.json")["refresh_token"] == "test"
+
+
+def test_formula_and_header_fail_closed(db: sqlite3.Connection) -> None:
+    api = Server()
+    cells = row(api.data["sheets"][1], 6)
+    cells[13].clear()
+    with pytest.raises(ValueError, match="formula"):
+        sync(db, KEY, api, dry=True, action=APPLY)
+    row(api.data["sheets"][1], 4)[2] = literal("Changed")
+    with pytest.raises(ValueError, match="headers"):
+        sync(db, KEY, api, dry=True)
+    assert api.writes == 0
+
+
+def test_duplicate_ids_and_stale_approval(db: sqlite3.Connection) -> None:
+    api = Server()
+    sync(db, KEY, api, dry=True)
+    code = google.read("preview.json")["token"]
+    row(api.data["sheets"][1], 5)[7] = literal("https://example.org/jobs/55")
+    with pytest.raises(ValueError, match="dry-run"):
+        sync(db, KEY, api, approval=code)
+    api.data = fixture_book()
+    approved(db, api)
+    row(api.data["sheets"][5], 3)[0] = literal(1)
+    with pytest.raises(ValueError, match="duplicate"):
+        sync(db, KEY, api)
+
+
+def test_no_blind_retry_after_failed_response(db: sqlite3.Connection) -> None:
+    api = Server()
+    approved(db, api)
+    api.fail = True
+    with pytest.raises(httpx.ReadTimeout):
+        approved(db, api, APPLY)
+    row(api.data["sheets"][1], 6)[11].update(literal("Rejected"))
+    with pytest.raises(ValueError, match="Unconfirmed"):
+        sync(db, KEY, api)
+    assert api.writes == 2
+    assert not state_for(db, KEY)["links"]
+
+
+def test_revoke_and_rate_limit(db: sqlite3.Connection) -> None:
+    google.save(
+        "token.json",
+        {
+            "client": "fixture",
+            "access_token": "expired",
+            "refresh_token": "test",
+            "expires_at": 0,
+        },
+    )
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(400))
+        ) as client,
+        pytest.raises(ValueError, match="OAuth"),
+    ):
+        Google(KEY, client).request()
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(429))
+        ) as client,
+        patch.object(Google, "token", return_value="fixture"),
+        pytest.raises(ValueError, match="429"),
+    ):
+        Google(KEY, client).request()
+
+
+def test_snapshot_never_authorizes(db: sqlite3.Connection) -> None:
+    api = Server()
+    snapshot = fixture_book()
+    assert "Dashboard 1" in sync(db, KEY, None, dry=True, snapshot=snapshot)
+    assert not (google.ROOT / "preview.json").exists()
+    with pytest.raises(ValueError, match="preview-only"):
+        sync(db, KEY, api, snapshot=snapshot)
+    with pytest.raises(ValueError, match="Initialize"):
+        sync(db, KEY, api, daily_only=True)
+    assert api.writes == 0

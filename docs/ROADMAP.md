@@ -91,16 +91,14 @@ Covers FR-011, FR-012 and FR-016.
 
 **Exit check** — Run the local pipeline twice against the same fixtures across separate processes. The second run adds no duplicates. A changed job retains its original discovery date and a failed scan closes nothing.
 
-## Phase 6 — Dedicated Google Sheets output · v0.6.0
+## Phase V-G — Google Sheets tracker pilot
 
 Covers FR-013 and FR-016.
 
-- [ ] Configure least-privilege access to a dedicated private discovery spreadsheet. Validate its identity and schema before writing.
-- [ ] Export approved columns only. Keep application history, notes and sensitive eligibility evidence outside the integration.
-- [ ] Persist pending exports with discovery updates and reconcile rows by stable key on retry.
-- [ ] Test quotas, unsafe cell text, unexpected headers and an interruption after a successful write.
-
-**Exit check** — Retrying an interrupted export leaves one row per opportunity. A test double confirms no request targets an existing application tracker. Verify live behavior only in a dedicated test sheet.
+- [x] Implement [local OAuth, dry runs and reconciliation](SHEETS.md) against an existing tracker, with a separate leads tab.
+- [x] Test literal cell writes, application confirmation, link safety, stage changes, activity imports and interrupted requests offline.
+- [x] Complete the first live lead sync with a reviewed preview and backup.
+- [x] Verify live readback, unchanged historical data, dashboard totals and repeat dry runs at a fixed time.
 
 ## Phase 7 — Durable scheduled execution · v0.7.0
 

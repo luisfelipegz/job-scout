@@ -26,7 +26,7 @@ Each row defines an observable acceptance condition. Verify these with synthetic
 | FR-010 | Explanations | Report component contributions, matched and missing evidence, and scoring version. |
 | FR-011 | Deduplication | Replaying an unchanged feed produces no new records. A changed posting keeps its identity. |
 | FR-012 | History | Retain first discovery, last observation and change history across restarts. |
-| FR-013 | Sheets output | Retrying an export updates the same discovery rows without accessing an application tracker. |
+| FR-013 | Sheets output | Retrying a sync reconciles stable lead IDs. Only explicit confirmations may add or link submitted applications. |
 | FR-014 | Automation | Scheduled and manual runs use the same pipeline and retain history across fresh runners. |
 | FR-015 | Reporting | Report counts by provider, new and changed records, eligibility outcomes, exports and failures without sensitive details. |
 | FR-016 | Partial failure | A failed source leaves other sources usable. Flag incomplete runs and preserve affected history. |
@@ -103,9 +103,9 @@ Use SQLite locally for transactional updates without a separate database service
 
 For GitHub Actions, use a private durable store independent of runner files, caches and workflow artifacts. The proposed backend is a managed relational database behind the same storage interface. Select it before enabling schedules. Require unique posting keys, transactional writes, serialized workflow runs, retry-safe updates and tested backup restoration. Fail safely if state cannot be loaded. Never silently initialize empty history on a connection error.
 
-Commit observations and pending export records together. Acknowledge export only after successful synchronization. A later run must reconcile pending rows by stable key, including after a crash between writing a row and recording success.
+Commit local discovery before optional synchronization. Persist a private journal before the remote batch. Reconcile uncertain outcomes by stable ID and readback before retrying.
 
-Use a dedicated private Google spreadsheet for discovered opportunities. Export the stable key, discovery date, company, title, location, category, score, sanitized match reasons, URL and source. Keep unknown cases distinguishable without exporting sensitive constraint details. Validate the destination and expected headers before writing. Never read, modify or synchronize an existing application tracker, status fields or personal notes. Treat posting text as literal cell content.
+Use a separate leads tab within the configured private application tracker. Validate the workbook, dashboard count, headers and relevant dropdowns. Preserve formulas, formatting and historical records. Treat posting text as literal values. Require an explicit submission date, approved CV ID and career track for new application records. Import stage and activity changes only for linked applications. Hold conflicts for manual resolution.
 
 ## Privacy, operations and testing
 
@@ -116,7 +116,7 @@ Use a dedicated private Google spreadsheet for discovered opportunities. Export 
 | Local .env and credentials/ | Environment variables, credential files and Sheets tokens |
 | Hosted execution | GitHub Actions secrets for credentials and private configuration access, with minimal permissions |
 
-Local feedback and manual application status changes stay in the private database. Job Scout does not submit applications or synchronize an external tracker.
+Local discovery works independently of Sheets. Synchronization is optional. Job Scout never submits applications.
 
 Keep public examples independently usable with synthetic fixtures. Never commit private inputs or expose them in logs, test snapshots, artifacts or model prompts. Minimize retained source content and document retention and deletion procedures before enabling a provider.
 

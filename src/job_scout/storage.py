@@ -263,6 +263,9 @@ FEEDBACK = ("unseen", "interested", "dismissed", "revisit")
 APPLICATION = (
     "none",
     "applied",
+    "recruiter_screen",
+    "assessment",
+    "on_hold",
     "interview",
     "offer",
     "rejected",

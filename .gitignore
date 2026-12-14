@@ -62,3 +62,8 @@ resumes/
 # Only these fictional evaluation fixtures may be tracked
 !examples/relevance_labels.example.csv
 !evaluation/synthetic-v1.csv
+
+# Desktop OAuth downloads and local Sheets state
+client_secret*.json
+client.json
+token.json
