@@ -1,4 +1,15 @@
-[company]
+[[companies]]
 name = "Example Capital"
 provider = "greenhouse"
 board_id = "examplecapital"
+
+[[companies]]
+name = "Example Robotics"
+provider = "lever"
+board_id = "examplerobotics"
+
+[[companies]]
+name = "Example Labs"
+provider = "ashby"
+board_id = "examplelabs"
+enabled = true

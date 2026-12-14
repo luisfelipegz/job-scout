@@ -1,6 +1,6 @@
 # Job Scout
 
-Job Scout lists public openings from one Greenhouse job board in the terminal. It converts job descriptions to plain text and reports incomplete feeds. This first version has no database, ranking, Sheets integration or scheduled runs.
+Job Scout lists public openings from Greenhouse, Lever and Ashby boards in the terminal. It converts job descriptions to plain text and reports incomplete feeds. Version 0.2.0 has no database, ranking, Sheets integration or scheduled runs.
 
 ## Local setup
 
@@ -15,31 +15,52 @@ python -m job_scout --help
 
 On Windows use `.venv\Scripts\Activate.ps1` in PowerShell to activate the environment. For a runtime-only installation use `python -m pip install -e .`. The editable install makes subsequent source edits available immediately.
 
-## Configure one board
+## Configure companies
+
+Use a private TOML file. The [example](examples/config.example.toml) uses fictional boards for offline tests.
 
 ```sh
 mkdir -p private
 cp -n examples/config.example.toml private/config.toml
 ```
 
-Edit the ignored copy. The example is fictional and works with the mocked tests. Replace both the display name and board identifier before a live request.
+Replace the contents of the private copy with one entry per employer. For example, to try three public boards use the following settings.
 
 ```toml
-[company]
-name = "Example Capital"
+[[companies]]
+name = "Greenhouse"
 provider = "greenhouse"
-board_id = "examplecapital"
+board_id = "greenhouse"
+
+[[companies]]
+name = "Zoox"
+provider = "lever"
+board_id = "zoox"
+
+[[companies]]
+name = "Ashby"
+provider = "ashby"
+board_id = "ashby"
+enabled = true
 ```
 
-Use the public board identifier from the employer's Greenhouse board URL, such as the final segment in `https://job-boards.greenhouse.io/examplecapital`. Use only letters, digits, underscores and hyphens. No API key is needed.
+Use the board slug from the employer's hosted careers URL, preserving case. Enter letters, digits, underscores or hyphens only. Check the provider and slug with the employer. Local validation checks syntax, supported providers and duplicate provider/board pairs before any request. Only the remote service can confirm that a board exists.
 
-## Responsible use
+Set `enabled = false` to skip a board. At least one must remain enabled. A single legacy `[company]` table still works. Use only one format per file. Search filters and ranking settings belong to later phases.
 
-Check the [Greenhouse Job Board API documentation](https://docs.greenhouse.io/job-board.html) and the employer's terms before retrieving openings. Use only boards that permit your intended use. Respect attribution, retention and request limits. The public GET endpoint can be rate limited. No universal numeric quota is assumed.
+## Source policy and limits
 
-Job Scout makes one read-only list request with descriptions per invocation. It uses a 10-second HTTPX timeout per network operation and retries once after a transport failure, HTTP 429 or selected server errors. It waits at least one second and honors numeric Retry-After values up to ten seconds. For longer delays, HTTP dates or invalid instructions it stops. Observe the provider's requested delay before rerunning. Access denial stops immediately.
+Review each employer's terms and provider documentation before running. Use permitted public lists only, respect reuse and attribution requirements, and follow links to the employer's original posting. Job Scout reads public GET endpoints without credentials. It never submits applications.
 
-Output identifies Greenhouse and links to original postings. Records live in memory only and are released on exit. Avoid redirecting output into shared logs. Remove any saved copies when no longer needed. Keep preferences and records under `private/`, credentials under `credentials/` and future secrets in environment variables or GitHub Actions secrets. Never commit these files or personal application records.
+| Provider | Hosted board | Retrieval |
+| --- | --- | --- |
+| [Greenhouse](https://docs.greenhouse.io/job-board.html) | job-boards.greenhouse.io | One list request with HTML content. Update timestamps never stand in for publication dates. |
+| [Lever](https://github.com/lever/postings-api) | jobs.lever.co | Global API only. Request 100 jobs at a time using skip and limit. Stop on a short page. A repeated page or the 100-page safety cap flags an incomplete result. Creation time is not a publication date. |
+| [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) | jobs.ashbyhq.com | One board request. Exclude unlisted roles before counting. Require explicit listing status and use the last published timestamp when supplied. |
+
+No universal read quota is assumed. Requests run sequentially with one second between boards and pages and a ten-second timeout per network operation. Retry once for transport failures, HTTP 429 and selected server errors. Honor numeric Retry-After delays up to ten seconds and stop for longer, date-based or invalid instructions. Stop on access denial. Observe provider limits before rerunning.
+
+Job data stays in memory until exit. Avoid saving terminal output to shared logs. Delete saved copies when no longer needed. Keep private preferences and records under `private/`, credentials in `credentials/` and future secrets in environment variables or GitHub Actions secrets.
 
 ## Run
 
@@ -47,17 +68,9 @@ Output identifies Greenhouse and links to original postings. Records live in mem
 python -m job_scout --config private/config.toml
 ```
 
-Example output from the synthetic fixture
+Each board prints its company, provider, titles, locations, original URLs and counts. A complete empty board has zero postings. Partial boards retain usable postings after malformed records or interrupted pagination. A failed board has no reliable result. The next board still runs. The final count includes valid postings across all boards without cross-board deduplication.
 
-```text
-1. Research Engineer | Chicago
-   https://example.org/jobs/42
-Greenhouse | complete | received 1 | valid 1 | invalid 0
-```
-
-A complete board can contain zero openings. Partial results preserve valid jobs and report skipped records or inconsistent totals. A failed retrieval cannot establish how many jobs are open. Exit codes are 0 for complete, 1 for partial or failed, and 2 for invalid arguments or configuration.
-
-The provider uses the posting ID within its board. It decodes HTML content, keeps missing fields unknown and uses only an explicit first publication timestamp for publication dates. Updates are tracked separately. Descriptions and timestamps are available in memory and omitted from the concise terminal view.
+Exit codes are 0 for all complete, 1 for any incomplete board and 2 for invalid arguments or configuration. Errors go to standard error. Descriptions are normalized in memory and omitted from terminal output.
 
 ## Offline verification
 

@@ -6,11 +6,11 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 
-from job_scout.config import load_company
+from job_scout.config import load_companies
 from job_scout.models import FetchResult
 from job_scout.providers.greenhouse import fetch_jobs
 
-COMPANY = load_company(Path(__file__).parents[1] / "examples/config.example.toml")
+COMPANY = load_companies(Path(__file__).parents[1] / "examples/config.example.toml")[0]
 ROW = json.loads(
     Path(__file__).with_name("fixtures").joinpath("greenhouse_jobs.json").read_text()
 )["jobs"][0]
@@ -115,7 +115,7 @@ def test_invalid(payload: object) -> None:
 def test_failure(error: Exception | httpx.Response, attempts: int) -> None:
     handler = Mock(side_effect=[error] * attempts)
     with (
-        patch("job_scout.providers.greenhouse.time.sleep"),
+        patch("job_scout.providers.common.time.sleep"),
         httpx.Client(transport=httpx.MockTransport(handler)) as client,
     ):
         result = fetch_jobs(COMPANY, client)
@@ -131,7 +131,7 @@ def test_retry_recovers() -> None:
         ]
     )
     with (
-        patch("job_scout.providers.greenhouse.time.sleep") as sleep,
+        patch("job_scout.providers.common.time.sleep") as sleep,
         httpx.Client(transport=httpx.MockTransport(handler)) as client,
     ):
         assert fetch_jobs(COMPANY, client).status == "complete"

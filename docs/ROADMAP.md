@@ -1,6 +1,6 @@
 # Job Scout roadmap
 
-**Status** — Phases 0 and 1 implemented locally, pending review. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
+**Status** — Phase 2 implemented locally, pending review. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
 
 Each phase builds on the preceding one. Phase 5 completes the local MVP. Sheets and scheduled runs remain optional. Before closing a phase, update usage documentation, add automated tests for new behavior, run the relevant suite and record limitations. Keep default tests offline and free of credentials.
 
@@ -27,11 +27,11 @@ Covers FR-001, FR-006, FR-015 and FR-016.
 
 ## Phase 2 — Configuration and multiple providers · v0.2.0
 
-Covers FR-002 through FR-006 and FR-016.
+Covers FR-002 through FR-006 and FR-016. FR-005 starts with board selection. Validate search rules and hard constraints in Phase 3, then weights and thresholds in Phase 4.
 
-- [ ] Validate company lists, provider identifiers and search settings. Load private preferences separately from public examples.
-- [ ] Review source policies for Lever and Ashby and add adapters using the shared contract.
-- [ ] Run common contract tests for every provider, including completeness and pagination where applicable.
+- [x] Validate company lists, board identifiers, supported providers and enabled flags. Keep private board selections separate from public examples.
+- [x] Review source policies for Lever and Ashby and add adapters using the shared contract.
+- [x] Run common contract tests for every provider, including completeness and pagination where applicable.
 
 **Exit check** — One run handles all three provider fixtures. An unavailable board produces an explicit partial result while other boards succeed. Invalid configuration prevents requests.
 
