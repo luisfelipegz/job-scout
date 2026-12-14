@@ -6,6 +6,11 @@ exclude = []
 # Optional role filters. Uncomment to enable.
 # exclude_titles = ["intern", "internship", "manager", "director", "head of"]
 # exclude_student_only = true
+# Optional appointment rule. Use exact employer names for ambiguous organizations.
+# exclude_institutional_postdocs = true
+# academic_employers = ["Example Academy"]
+# national_labs = ["NLX"]
+# industry_employers = ["Example Device Labs"]
 exclude_unknown = false
 
 [synonyms]

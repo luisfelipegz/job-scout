@@ -3,6 +3,7 @@
 import re
 from dataclasses import replace
 
+from job_scout.appointments import VERIFY
 from job_scout.classification import match
 from job_scout.eligibility import Assessment, Check, Status
 from job_scout.filtering import Decision
@@ -373,4 +374,8 @@ def refine(
             if priority.unsuitable(policy):
                 pending.append("Below minimum application priority")
             reason = " | ".join(pending)
+    for note in decision.notes:
+        if note.startswith(VERIFY) and queue != "audit":
+            reason = note if queue == "priority" else f"{note} | {reason}"
+            queue = "review"
     return Opportunity(job, decision, fit, priority, queue, reason)

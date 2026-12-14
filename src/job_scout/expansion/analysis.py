@@ -7,6 +7,7 @@ from collections import Counter
 from datetime import datetime
 from typing import Any
 
+from job_scout.appointments import appointment
 from job_scout.daily import Settings
 from job_scout.discovery import AREAS, tags
 from job_scout.providers.common import date
@@ -68,7 +69,10 @@ def metrics(
     geo = options(item, settings.policy, access)
     fit = scoring["fit"]["score"]
     priority = scoring["priority"]["value"]
-    queue = scoring["queue"]
+    preference = appointment(job, settings.search)
+    queue = "audit" if preference.action == "exclude" else scoring["queue"]
+    if preference.action == "verify" and queue == "priority":
+        queue = "review"
     published = date(original)
     fresh = bool(
         confidence == "high"
@@ -102,6 +106,8 @@ def metrics(
     )
     return {
         "id": key,
+        "appointment": preference.action,
+        "appointment_reason": preference.reason,
         "company": job.company,
         "title": job.title,
         "location": job.location,
@@ -270,6 +276,7 @@ def sample(rows: list[Row]) -> list[int]:
             and r["description"]
             and r["access"] != "ineligible"
             and not r["contract"]
+            and r.get("appointment") != "exclude"
         ),
         key=lambda r: r["id"],
     )

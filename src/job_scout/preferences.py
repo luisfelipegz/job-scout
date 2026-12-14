@@ -46,6 +46,10 @@ class Search:
     exclude_unknown: bool = False
     synonyms: dict[str, tuple[str, ...]] = field(default_factory=dict)
     constraints: Constraints = Constraints()
+    exclude_institutional_postdocs: bool = False
+    academic_employers: tuple[str, ...] = ()
+    national_labs: tuple[str, ...] = ()
+    industry_employers: tuple[str, ...] = ()
 
 
 def read_table(
@@ -89,6 +93,10 @@ def load_search(path: Path) -> Search:
             "exclude_titles",
             "exclude_student_only",
             "exclude_unknown",
+            "exclude_institutional_postdocs",
+            "academic_employers",
+            "national_labs",
+            "industry_employers",
         ),
     )
     options = read_table(data, "eligibility", tuple(Constraints.__dataclass_fields__))
@@ -96,12 +104,19 @@ def load_search(path: Path) -> Search:
     years = options.get("experience_years")
     if years is not None and (type(years) is not int or years < 0):
         raise ConfigError("Invalid experience_years.")
+    postdocs = rules.get("exclude_institutional_postdocs", False)
+    academic = terms(rules, "academic_employers")
+    labs = terms(rules, "national_labs")
+    industry = terms(rules, "industry_employers")
+    if len(set(academic + labs + industry)) != len(academic + labs + industry):
+        raise ConfigError("Conflicting employer types in search preferences.")
     students = rules.get("exclude_student_only", False)
     skip = rules.get("exclude_unknown", False)
     needs = options.get("needs_sponsorship", False)
     auth = options.get("has_work_authorization")
     if (
-        not isinstance(students, bool)
+        not isinstance(postdocs, bool)
+        or not isinstance(students, bool)
         or not isinstance(skip, bool)
         or not isinstance(needs, bool)
         or (auth is not None and not isinstance(auth, bool))
@@ -114,6 +129,10 @@ def load_search(path: Path) -> Search:
         exclude_titles=terms(rules, "exclude_titles"),
         exclude_student_only=students,
         exclude_unknown=skip,
+        exclude_institutional_postdocs=postdocs,
+        academic_employers=academic,
+        national_labs=labs,
+        industry_employers=industry,
         synonyms={key: terms(synonyms, key) for key in synonyms},
         constraints=Constraints(
             needs_sponsorship=needs,

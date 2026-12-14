@@ -19,6 +19,7 @@ from job_scout.providers.common import date
 from .analysis import Row, metrics, sample, summary
 from .identity import identify, merge
 from .options import Access
+from .review import filtered, write_review
 from .sources import (
     ROOT,
     SCHEMA,
@@ -76,40 +77,6 @@ def inputs(db: sqlite3.Connection, day: str) -> tuple[list[tuple[Listing, str]],
                 )
                 health.setdefault("manual", Counter())["raw"] += 1
     return listings, health
-
-
-def write_review(items: dict[int, Listing], ids: list[int], folder: Path) -> None:
-    path = folder / "review.csv"
-    if path.exists():
-        return
-    lines = [
-        "# Independent review",
-        "Grade technical relevance 0–3. Record practical suitability separately.",
-    ]
-    for key in ids:
-        job = items[key].job
-        lines.extend(
-            [
-                f"## H{abs(key)} · {job.company} — {job.title}",
-                job.location or "Location unavailable",
-                job.url,
-                job.description or "Description unavailable",
-            ]
-        )
-    (folder / "review.md").write_text("\n\n".join(lines), encoding="utf8")
-    with path.open("x", newline="", encoding="utf8") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(
-            [
-                "pilot_id",
-                "technical_grade",
-                "seniority",
-                "geography",
-                "eligibility",
-                "notes",
-            ]
-        )
-        writer.writerows([[f"H{abs(key)}", "", "", "", "", ""] for key in ids])
 
 
 def analyze(
@@ -361,6 +328,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="job_scout expand")
     parser.add_argument("--plan", type=Path, default=Path("examples/expansion.toml"))
     parser.add_argument("--collect", action="store_true")
+    parser.add_argument("--preference-review", action="store_true")
     parser.add_argument("--shadow", action="store_true")
     parser.add_argument("--day", type=datetime.fromisoformat)
     args = parser.parse_args(argv)
@@ -381,6 +349,16 @@ def main(argv: list[str]) -> int:
     ):
         if path.is_symlink() or (path.is_file() and path.stat().st_nlink > 1):
             parser.error("Refusing redirected pilot files")
+    if args.preference_review:
+        from job_scout.preferences import load_search
+
+        if args.collect or args.shadow:
+            parser.error("Preference review uses only saved results")
+        with closing(
+            sqlite3.connect("file:private/h1/sources.sqlite3?mode=ro", uri=True)
+        ) as archive:
+            filtered(archive, ROOT / day, load_search(Path("private/search.toml")))
+        return 0
     if args.collect:
         collect(plan)
     with (

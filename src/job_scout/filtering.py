@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from job_scout.appointments import appointment
 from job_scout.classification import classify, match
 from job_scout.eligibility import Assessment, Status, assess
 from job_scout.models import JobPosting
@@ -89,6 +90,11 @@ def evaluate(job: JobPosting, search: Search, *, borderline: bool = False) -> De
     eligibility = assess(job, search.constraints)
     excluded = []
     notes = []
+    rule = appointment(job, search)
+    if rule.action == "exclude":
+        excluded.append(rule.reason)
+    elif rule.action == "verify":
+        notes.append(rule.reason)
     if search.categories and not set(search.categories).intersection(categories):
         candidate = match(job.title, _BORDERLINE) or match(
             job.description or "", _BORDERLINE

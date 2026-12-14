@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from job_scout import freshness, registry, storage
+from job_scout.appointments import VERIFY, appointment
 from job_scout.config import Company, load_companies
 from job_scout.discovery import broaden, tags
 from job_scout.eligibility import Assessment, Check
@@ -391,8 +392,10 @@ def listings(
     candidates: dict[int, str],
     timing: freshness.Freshness,
     as_of: datetime,
+    search: Search | None = None,
 ) -> list[Listing]:
     result = []
+    search = search or Search()
     for key, event in candidates.items():
         row = db.execute(
             "SELECT * FROM jobs JOIN publication ON id=job WHERE id=?", (key,)
@@ -400,6 +403,9 @@ def listings(
         if not row or row["queue"] == "audit" or row["misses"]:
             continue
         job = storage.restore(row["posting"])
+        rule = appointment(job, search)
+        if rule.action == "exclude":
+            continue
         data = json.loads(row["assessment"])
         fit, priority = data["fit"], data["priority"]
         auth = Assessment(
@@ -421,10 +427,15 @@ def listings(
             f"  {data['reason']}",
             f"  {job.url}",
         ]
+        verify = rule.action == "verify" or any(
+            n.startswith(VERIFY) for n in data.get("decision", {}).get("notes", [])
+        )
+        if rule.action == "verify" and rule.reason not in data["reason"]:
+            content.insert(-1, "  " + rule.reason)
         result.append(
             Listing(
                 key,
-                "asap" if recency.asap else row["queue"],
+                "review" if verify else "asap" if recency.asap else row["queue"],
                 value,
                 recency,
                 technical,
@@ -442,9 +453,10 @@ def ordered(
     known: set[int],
     timing: freshness.Freshness,
     as_of: datetime,
+    search: Search | None = None,
 ) -> dict[str, list[list[str]]]:
     selected: dict[str, list[list[str]]] = {"asap": [], "priority": [], "review": []}
-    for item in listings(db, candidates, timing, as_of):
+    for item in listings(db, candidates, timing, as_of, search):
         group = groups[item.key]
         if group in blocked or (candidates[item.key] == "new" and group in known):
             continue
@@ -469,7 +481,10 @@ def render(selected: dict[str, list[list[str]]]) -> list[str]:
 
 
 def current(
-    db: sqlite3.Connection, companies: list[Company], timing: freshness.Freshness
+    db: sqlite3.Connection,
+    companies: list[Company],
+    timing: freshness.Freshness,
+    search: Search | None = None,
 ) -> str:
     allowed = {(c.provider, c.board_id) for c in companies}
     candidates = {
@@ -488,7 +503,14 @@ def current(
     }
     stamp = storage.now()
     selected = ordered(
-        db, candidates, groups, blocked, set(), timing, datetime.fromisoformat(stamp)
+        db,
+        candidates,
+        groups,
+        blocked,
+        set(),
+        timing,
+        datetime.fromisoformat(stamp),
+        search,
     )
     return "\n".join(
         [f"Current cached recommendations | {stamp} | fit-v3", *render(selected)]
@@ -593,7 +615,10 @@ def main(argv: Sequence[str]) -> int:
         if args.command == "daily" and args.current:
             with storage.database() as db:
                 output = current(
-                    db, load_companies(args.config), freshness.load(args.freshness)
+                    db,
+                    load_companies(args.config),
+                    freshness.load(args.freshness),
+                    load_search(args.search) if args.search.exists() else Search(),
                 )
         elif args.command == "daily" and not args.last:
             companies = load_companies(args.config)

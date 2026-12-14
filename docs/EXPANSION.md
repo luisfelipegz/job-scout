@@ -146,3 +146,28 @@ no simultaneous recheck of the older inventory. Keep the pilot opt-in.
 Before future daily adoption, evaluate the private sample, repeat across
 different days, validate identity conflicts and define an explicit import
 policy for production IDs. No Sheets fields are proposed for this pilot.
+
+### Appointment preferences and independent review
+
+Set `exclude_institutional_postdocs = true` under `[search]` to keep academic
+and national laboratory postdoctoral appointments in audit only. Omitted
+settings preserve previous behavior. The employer lists in the example search
+file accept case-insensitive exact names, including aliases. They specify
+institution type only. Industry postdocs and staff jobs follow normal screening.
+Unclear fellowships, unknown postdoc employers and conflicting evidence get
+a verification note. Numeric fit and priority remain independent.
+
+Live searches, cached daily recommendations and pilot diagnostics share
+the appointment check. A historical digest remains a snapshot. Any subsequent
+Second Look selector should apply `appointment(job, search)` to archived jobs
+before ranking and honor the exclude and verify outcomes.
+
+To derive a blinded alternative from a saved pilot day, run
+`python -m job_scout expand --day 2026-12-14 --preference-review`.
+The command reads saved observations, the report and original worksheet.
+It writes separate review.md, review.csv and exclusions.csv files inside the
+day's preference-filtered directory. It retains unaffected entries, prefers
+replacements in the same fit band with overlapping discovery tags and
+shuffles deterministically. The scope of this replacement is the appointment
+preference only. The two samples overlap and should not be counted as
+independent observations of the same jobs.
