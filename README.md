@@ -315,3 +315,17 @@ and excludes blank technical evidence. It compares fit-v3 with experimental D
 on the same pool. Precision uses grades 2 and 3. Categories overlap and need
 at least five examples and two grades for a diagnostic. This previously
 inspected sample cannot establish independent performance.
+
+### Prepare personalized ranking data
+
+Continue using `track` and the existing application workflow. No extra ratings
+are needed. When you want a local readiness check, run:
+
+```bash
+python -m job_scout eval passive
+```
+
+This offline command rebuilds the private event log, training split, later
+holdout and baseline report in `private/passive/`. It never trains or promotes
+a model. See [passive feedback](docs/PASSIVE.md) for label rules, exclusions
+and safeguards.

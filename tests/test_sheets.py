@@ -227,6 +227,9 @@ def test_application_and_inbound_stage(db: sqlite3.Connection) -> None:
     sync(db, KEY, api)
     sync(db, KEY, api)
     assert db.execute("SELECT application FROM jobs").fetchone()[0] == "interview"
+    assert [
+        tuple(r) for r in db.execute("SELECT job,origin FROM submission_events")
+    ] == [(1, "linked")]
     assert (
         db.execute(
             "SELECT count(*) FROM events WHERE note LIKE 'Activity Log%'"

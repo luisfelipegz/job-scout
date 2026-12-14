@@ -5,7 +5,7 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
-from job_scout import storage
+from job_scout import lifecycle, storage
 from job_scout.sheets import google
 from job_scout.sheets.google import Data, Google
 from job_scout.sheets.plan import Action, Plan, build, digest
@@ -36,6 +36,8 @@ def commit(
         db.execute(
             "INSERT OR REPLACE INTO sheet_sync VALUES(?,?)", (key, json.dumps(data))
         )
+
+        lifecycle.capture_submissions(db)
 
 
 def verify(book: Book, journal: Data) -> bool:

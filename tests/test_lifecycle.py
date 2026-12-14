@@ -326,3 +326,68 @@ def test_historical_eligibility_mask(tmp_path: Path) -> None:
     path.write_text(path.read_text().replace("H4,", "H3,"))
     with pytest.raises(ValueError, match="Duplicate"):
         load(db, path, SET)
+
+
+def test_passive_evaluation_anchor(tmp_path: Path) -> None:
+    from job_scout.calibration.passive import collect, partition
+
+    with storage.database(tmp_path / "feedback.db", create=True) as db:
+        scan(db, BASE)
+        assert collect(db) == []
+        storage.track(db, 1, "skipped", None, "sensitive note")
+        storage.track(db, 1, "not_qualified", None, None, reason="technical")
+        scan(
+            db,
+            replace(BASE, description="different requirements"),
+            replace(SET, signature="v2"),
+        )
+        storage.track(db, 1, "interested", None, None)
+        storage.track(db, 1, None, "applied", None)
+        rows = collect(db)
+        assert len(rows) == 4 and rows[0].label is None
+        assert (
+            rows[1].snapshot["inputs"] == "v1" and rows[1].snapshot["model"] == "fit-v3"
+        )
+        assert rows[1].snapshot["technical"]["skill:python"] == 1
+        assert rows[1].target == "technical" and rows[1].label == 0
+        assert rows[2].snapshot["inputs"] == "v2"
+        assert rows[2].target == rows[3].target == "preference"
+        assert "sensitive note" not in str(rows)
+        partition(rows)
+        assert rows[3].split == "excluded"
+
+
+def test_submission_date_and_superseded_evidence(tmp_path: Path) -> None:
+    from datetime import date
+
+    from job_scout.calibration.passive import collect
+    from job_scout.sheets.workbook import EPOCH
+
+    path = tmp_path / "apps.db"
+    with storage.database(path, create=True) as db:
+        with patch("job_scout.storage.now", return_value="2025-01-02T12:00:00+00:00"):
+            scan(db, BASE)
+        for day in [1, 2, 5]:
+            db.execute(
+                "INSERT OR REPLACE INTO historical_apps VALUES('book',5,?,?, 'Rejected',1,'verified')",
+                (str(day), (date(2025, 1, day) - EPOCH).days),
+            )
+            lifecycle.capture_submissions(db)
+            row = collect(db)[-1]
+            if day < 5:
+                assert (
+                    row.exclusion == "no pre-submission evaluation" and not row.snapshot
+                )
+            else:
+                assert (
+                    row.target == "preference"
+                    and row.label == 1
+                    and row.snapshot["inputs"] == "v1"
+                )
+        db.execute("UPDATE historical_apps SET status='hold',job=NULL")
+    with storage.database(path) as db:
+        rows = collect(db)
+        assert len(rows) == 3 and all(
+            e.exclusion == "superseded or ambiguous match" for e in rows
+        )
+        assert db.execute("select count(*) from decisions").fetchone()[0] == 0

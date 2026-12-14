@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS historical_apps(
  book TEXT NOT NULL, sheet_row INTEGER PRIMARY KEY, identity TEXT NOT NULL,
  submitted NUMERIC NOT NULL, stage TEXT NOT NULL, job INTEGER UNIQUE REFERENCES jobs,
  status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS submission_events(
+ id INTEGER PRIMARY KEY, identity TEXT NOT NULL, job INTEGER NOT NULL REFERENCES jobs,
+ submitted NUMERIC NOT NULL, observed TEXT NOT NULL, origin TEXT NOT NULL,
+ UNIQUE(identity,job,submitted));
 CREATE TABLE IF NOT EXISTS monitoring(
  run INTEGER PRIMARY KEY REFERENCES runs, snapshot TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS evaluations(
@@ -35,6 +39,7 @@ CREATE TABLE IF NOT EXISTS second_look(
 
 def baseline(db: sqlite3.Connection) -> None:
     """Keep the exact pre-upgrade projection. Earlier raw events stay authoritative."""
+    capture_submissions(db)
     db.execute("""INSERT INTO evaluations(job,at,rules,model,inputs,content,technical,eligibility,priority,queue,reason,change)
     SELECT id,last_seen,'legacy',coalesce(json_extract(assessment,'$.fit.version'),'unknown'),settings,content_hash,
     json_extract(assessment,'$.fit'),coalesce(json_extract(assessment,'$.priority.authorization'),'{}'),
@@ -264,3 +269,17 @@ def historical(db: sqlite3.Connection, groups: dict[int, int]) -> set[int]:
         groups.get(k, k)
         for (k,) in db.execute("SELECT job FROM historical_apps WHERE job IS NOT NULL")
     }
+
+
+def capture_submissions(db: sqlite3.Connection) -> None:
+    """Preserve verified observations across tracker refreshes, independent of stage."""
+    db.execute("""INSERT OR IGNORE INTO submission_events(identity,job,submitted,observed,origin)
+        SELECT identity,job,submitted,strftime('%Y-%m-%dT%H:%M:%SZ','now'),'reconciled'
+        FROM historical_apps WHERE status='verified' AND job IS NOT NULL""")
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sheet_sync'"
+    ).fetchone():
+        db.execute("""INSERT OR IGNORE INTO submission_events(identity,job,submitted,observed,origin)
+            SELECT json_extract(link.value,'$.identity'),CAST(link.key AS INTEGER),
+            json_extract(link.value,'$.date'),strftime('%Y-%m-%dT%H:%M:%SZ','now'),'linked'
+            FROM sheet_sync, json_each(state,'$.links') link JOIN jobs j ON j.id=CAST(link.key AS INTEGER)""")

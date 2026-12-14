@@ -1,4 +1,4 @@
-"""Offline review commands. No operational database initializer or network client."""
+"""Offline diagnostics. Only passive export initializes the local lifecycle schema."""
 
 import argparse
 import csv
@@ -84,7 +84,7 @@ def evaluate(
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="job_scout eval")
     parser.add_argument(
-        "action", choices=("validate", "baseline", "compare", "explain")
+        "action", choices=("validate", "baseline", "compare", "explain", "passive")
     )
     parser.add_argument(
         "--dataset", choices=("reviewed-top30", "h1"), default="reviewed-top30"
@@ -95,6 +95,21 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     root = data.ROOT
     try:
+        if args.action == "passive":
+            from job_scout import storage
+
+            from .readiness import build
+
+            if (
+                args.import_markdown
+                or args.labels
+                or args.job_id is not None
+                or args.dataset == "h1"
+            ):
+                parser.error("Passive export uses only the local lifecycle ledger")
+            with storage.database() as local:
+                print(build(local))
+            return 0
         if args.dataset == "h1":
             from . import historical
 

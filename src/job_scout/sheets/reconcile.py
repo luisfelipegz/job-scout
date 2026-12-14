@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any
 
-from job_scout import registry, storage
+from job_scout import lifecycle, registry, storage
 from job_scout.sheets.plan import digest, urlkey, urls
 
 
@@ -108,6 +108,7 @@ def reconcile(
                 db.executemany(
                     "INSERT INTO historical_apps VALUES(?,?,?,?,?,?,?)", proposed
                 )
+                lifecycle.capture_submissions(db)
     return "\n".join(
         lines
         + [
