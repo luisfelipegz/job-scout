@@ -225,3 +225,10 @@ mypy src tests
 Tests use synthetic responses and require no credentials or network. The CLI command above is the separate opt-in live check.
 
 See the [requirements](docs/REQUIREMENTS.md) and [roadmap](docs/ROADMAP.md) for later phases.
+
+### Offline ranking diagnostics
+
+With the private review archive and local pilot database available, run
+`python -m job_scout eval validate` followed by `python -m job_scout eval baseline`.
+See [the calibration guide](docs/CALIBRATION.md) for snapshot import, explanations,
+metrics and opt-in comparisons. Daily discovery never uses these experiments.
