@@ -7,12 +7,12 @@ The long-term question is which skills would improve realistic opportunities for
 |Stage|Scope|Review gate|
 |---|---|---|
 |VI-A implemented|Offline extraction, normalized demand, eight overlapping categories, breadth, concentration and evidence|Repeatable read-only reports, tested classifications, real excerpt checks and known error modes documented|
-|VI-B proposed after A|Separate demonstrated, partial, undocumented, uncertain and explicitly confirmed gaps using CVs, projects, profile and feedback|Trace every inference to evidence. Missing CV keywords cannot establish missing competence. Distinguish communication gaps from learning needs.|
+|VI-B implemented|Separate document evidence, estimates and user assessments using CVs, research, profile and inventory edits|Trace every inference to evidence. Missing CV keywords cannot establish missing competence. Distinguish communication gaps from learning needs.|
 |VI-C proposed after B|Change one supported skill at a time while holding unrelated barriers fixed|Show changed and unchanged opportunities. Technical-fit scores are not calibrated hiring probabilities.|
 |VI-D proposed after C|Compare complementary skill combinations under time budgets|Use uncertain learning-time estimates conditional on prior experience and test sensitivity to ranges.|
 |VI-E proposed after D|Compare recommendations with feedback and sufficient application outcomes before workflow integration|Account for selection bias in observational outcomes. Require separate review before retraining or changing production.|
 
-Before VI-B, review recurring employer text and ambiguous framework alternatives across all areas, keep unsupported terms unknown and require an explicit evidence contract for CV and project sources. Aggregate demand can support exploration. Individual mandatory requirements still need source corroboration. Any subsequent phase requires separate approval.
+VI-B keeps unsupported proficiency unknown and preserves separate evidence for each supplied document. Aggregate demand can support exploration. Individual mandatory requirements still need source corroboration. Any subsequent phase requires separate approval.
 
 ## Usage
 
@@ -39,3 +39,60 @@ Other category IDs are `statistics`, `research`, `physics`, `instrumentation`, `
 - The winning occurrence per posting and concept is required, preferred, requested or context in that order. Duties, example lists and qualifications without clear force can count as requested. The first equal-strength match supplies evidence. Context is excluded. Confidence describes rule specificity, not a statistical estimate. Eligibility, credentials and years are never separate skill tokens. A technical mention alongside experience constraints does not imply learning it satisfies the role.
 - Exclude blank, short and apparently cut-off descriptions from analyzed denominators. Report them separately. Length and ending tests cannot establish completeness. Mandatory shares use all active postings and can understate demand with missing data. Coverage measures detection, not accuracy. Generic methods, product marketing, section boundaries, mixed lists, foreign languages and missing synonyms remain limitations.
 - Balanced demand is the mean of within-employer usable-posting rates including zeroes, recalculated within each category. Largest share is the top employer's fraction of matching postings. A single tagged job can connect several areas. Broad category presence alone is weak evidence of independent demand.
+
+## VI-B — Personal inventory
+
+Proficiency is what you say you can do. CV evidence measures how clearly a particular document shows that ability. Demand measures what appears in postings. A weak description in any of these sources cannot establish a personal deficit.
+
+### Getting started
+
+Use the same private database, search settings and profile as daily discovery. Place one UTF-8 text export per CV under `private/vi-b/cvs/`. Use distinct, stable filenames. Export text from PDFs or word processors first. The importer does not open links, read the tracker, or parse binary documents. Keep original documents unchanged. A missing variant is unavailable for assessment. Leave the directory empty for profile-only use.
+
+Run `python -m job_scout skills refresh` after discovery, profile or document changes. Refresh snapshots current VI-A demand and rebuilds private evidence. The editor reads that snapshot instantly between refreshes. Do not run refresh during a scan. Keep a private backup of your source text. Removing a file removes its evidence from the current view on refresh. Earlier revisions remain in history.
+
+```bash
+python -m job_scout skills profile --unconfirmed --category ml
+python -m job_scout skills profile --search torch --details
+python -m job_scout skills profile --family Programming --level working
+python -m job_scout skills profile --confirmed --cv partial
+python -m job_scout skills review --top 10
+python -m job_scout skills review --edit --top 5
+python -m job_scout skills gaps --category physics
+python -m job_scout skills history python
+mkdir -p private/vi-b
+(umask 077 && python -m job_scout skills gaps --report > private/vi-b/inventory.md)
+(umask 077 && python -m job_scout skills profile --json > private/vi-b/inventory.json)
+```
+
+The local terminal editor shows evidence and demand before asking for a current level, optional target and notes. Enter accepts the displayed current level including unknown. Use `s` to skip or `q` to quit. Changes commit per entry. Restart review to resume with unconfirmed entries. Use `--confirmed` to revisit confirmed entries. Terminal editing avoids a server and document exposure. The following fictional examples write changes.
+
+```bash
+python -m job_scout skills edit python --current working --target advanced --confirm
+python -m job_scout skills edit python --target clear
+python -m job_scout skills add "Example method" --family Research --current basic --notes "Training exercise"
+python -m job_scout skills edit "Example method" --confirm
+```
+
+|Level|Self-assessment|
+|---|---|
+|unknown|Insufficient information or deliberately undecided|
+|none|I currently cannot use this skill|
+|basic|I can complete tasks with guidance|
+|working|I can handle common tasks independently|
+|advanced|I can solve complex problems and troubleshoot independently|
+|expert|I can design specialist approaches and mentor others|
+
+Targets are optional and separate. Confirming copies the displayed estimate if no manual level exists. Explicit unknown blocks inference. Unconfirmed drafts override imported levels until edited. Replacing a confirmed level requires `--confirm`. Clearing a target leaves current proficiency intact. The last review timestamp records a manual edit in UTC.
+
+### Storage and evidence
+
+- The private SQLite database retains its original user version. The inventory uses an independent version 1 additive transaction. First refresh saves and checks an owner-only `private/before-inventory-*.sqlite3` backup. An exception rolls back the migration. For disaster recovery stop writers, preserve the current database and any sidecars, then restore the verified backup offline. A full restore would discard later changes.
+- `skill_inventory` stores stable ID, name, family, custom flag, document excerpts, estimate and confidence, optional manual current and target, confirmation, review time, notes and aggregate demand by area. `skill_meta` records schema, CV names, taxonomy and scan. `skill_history` appends dated old and new snapshots with the change source. All contain private information. Ordinary views are read-only. The writer uses SQLite immediate transactions without invoking production migrations or scoring.
+- Explicit profile levels are high-confidence imports of existing declarations, still unconfirmed in this inventory. Research and project terms alone carry no precise level. A nearby action describing applied use can suggest working proficiency with medium confidence. A list mention is partial and leaves ability unknown without other evidence. Credential lines are screened. A CV cannot infer advanced or expert. The best observed CV status is strong, partial, absent or unavailable. JSON and details retain variant-specific evidence. Excerpts are literal text fragments. Line wrapping, ambiguous verbs and omitted synonyms can distort evidence.
+- Use `private/vi-b/terms.txt` for additional candidate-only terms, one per line. A term creates a suggestion only if matched in CV text. Profile-only concepts also remain separate. VI-A identifiers and aliases take precedence. Case, spacing and common punctuation variants are checked before adding a skill. Broad fields and specializations can coexist. If a future taxonomy recognizes a custom identifier, refresh stops. After checking meanings, use `skills reconcile "name"` to promote that entry and refresh. A populated destination blocks the operation. No confirmed records are merged.
+- Review sorts by four times actionable count, twice recommended count, twice required count, preferred count and number of career areas. Multiply by one plus one each for unknown proficiency and partial CV evidence. Counts overlap intentionally. This orders review effort only. Area filters use the stored VI-A tags. Family filters use technical clusters.
+- Only confirmed none with observed demand identifies a confirmed gap. A confirmed positive skill with weak evidence flags that CV for review. Any suggestion must be supported by real experience. With strong evidence, compare only explicit level wording adjacent to a skill in mandatory excerpts. If any such level exceeds the current assessment, flag a possible shortfall. Otherwise sufficient applies only to those stated levels. Ambiguous requests, preferred counts and missing level evidence cannot establish a mandatory threshold. Employer excerpts remain available via `skills explain`. No jobs, CVs or profile files are edited.
+
+### Gate for VI-C
+
+First verify a useful subset of high-demand current levels, confirm source coverage and check ambiguous requirements against original postings. Future analysis could read confirmed inventory snapshots and evaluate hypothetical changes offline while holding other constraints fixed. Keep unverified proficiency unknown, preserve fit-v3 and require separate approval. No automatic learning recommendations or retraining are implemented here.

@@ -181,7 +181,14 @@ def explain(posts: list[Posting], skill: str, limit: int) -> str:
 
 
 def main(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="python -m job_scout skills")
+    from . import review
+
+    if argv and argv[0] in review.COMMANDS:
+        return review.main(argv)
+    parser = argparse.ArgumentParser(
+        prog="python -m job_scout skills",
+        epilog="Inventory commands: " + ", ".join(review.COMMANDS),
+    )
     cmds = parser.add_subparsers(dest="cmd", required=True)
     cmds.add_parser("report", help="Print full private Markdown report")
     for cmd in ("demand", "explain"):

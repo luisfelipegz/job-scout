@@ -1,6 +1,6 @@
 # Job Scout roadmap
 
-**Status** — [Phase VI-A market demand analysis](SKILLS.md) implemented. VI-B through VI-E remain proposed. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
+**Status** — [Phase VI-A market demand and VI-B private inventory](SKILLS.md) implemented. VI-C through VI-E remain proposed. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
 
 Each phase builds on the preceding one. Phase 5 completes the local MVP. Sheets and scheduled runs remain optional. Before closing a phase, update usage documentation, add automated tests for new behavior, run the relevant suite and record limitations. Keep default tests offline and free of credentials.
 

@@ -343,3 +343,9 @@ Run `python -m job_scout skills demand --top 30` after daily discovery.
 Use `python -m job_scout skills explain pytorch` to inspect stored evidence.
 See [Phase VI usage and roadmap](docs/SKILLS.md) for private reporting,
 coverage limits and employer-balanced statistics.
+
+### Private skill inventory
+
+Use `python -m job_scout skills refresh` to initialize or refresh the private inventory.
+Run `python -m job_scout skills review --edit --top 5` to review a few skills at a time.
+See [VI-B setup and evidence rules](docs/SKILLS.md#vi-b--personal-inventory).
