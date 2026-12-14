@@ -279,3 +279,39 @@ keeps its own observation IDs and reports outside production tracking.
 Sheets uses the existing Revisit status for skips and Dismissed for explicit
 rejections. Reasons and Second Look stay local. Conflicting edits require
 reconciliation. Check `python -m job_scout sheets sync --dry-run` before sync.
+
+### Passive monitoring
+
+A completed `python -m job_scout daily` adds a short summary of the active
+recommendations to the digest. The individual listings below it are changes
+since discovery last ran. Use these offline views at any time.
+
+```bash
+python -m job_scout daily --monitor
+python -m job_scout daily --current
+python -m job_scout history --tracked
+```
+
+The monitor shows the leading priority jobs, authorization checks, employer
+share, overlapping career tags, score bands, application counts, decision
+reasons and Second Look outcomes. Use `history ID --details` for evidence and
+`--current` for the complete list with links. A missing decision stays unknown.
+A tracker rejection describes an application stage, not a technical grade.
+
+Each complete daily run stores a private SQLite snapshot. Stability measures
+intersection over union of active posting groups, with queue changes reported
+separately. Offline inspections, rescoring and incomplete scans do not set a
+baseline. Second Look counts the first later recorded decision per announced
+invitation. A subsequent action does not establish what caused it.
+
+Use [tracker reconciliation](docs/SHEETS.md#historical-application-reconciliation)
+to keep previously submitted jobs out of recommendations without changing the
+workbook. No grading task is needed. For an optional offline comparison using
+the recovered H1 archive, run
+`python -m job_scout eval compare --dataset h1 --labels PATH_TO_HISTORICAL_HUMAN_CSV`.
+The comparison validates archived IDs, titles, companies and URLs. It uses
+only technical evidence grades, retains technically graded ineligible jobs
+and excludes blank technical evidence. It compares fit-v3 with experimental D
+on the same pool. Precision uses grades 2 and 3. Categories overlap and need
+at least five examples and two grades for a diagnostic. This previously
+inspected sample cannot establish independent performance.

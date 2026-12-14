@@ -10,6 +10,12 @@ REASONS = ("technical", "preference", "eligibility", "timing", "seniority", "oth
 REJECTED = ("dismissed", "not_qualified", "not_interested")
 PAUSED = (*REJECTED, "skipped", "revisit")
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS historical_apps(
+ book TEXT NOT NULL, sheet_row INTEGER PRIMARY KEY, identity TEXT NOT NULL,
+ submitted NUMERIC NOT NULL, stage TEXT NOT NULL, job INTEGER UNIQUE REFERENCES jobs,
+ status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS monitoring(
+ run INTEGER PRIMARY KEY REFERENCES runs, snapshot TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS evaluations(
  id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs, at TEXT NOT NULL,
  rules TEXT NOT NULL, model TEXT NOT NULL, inputs TEXT NOT NULL, content TEXT NOT NULL,
@@ -189,6 +195,7 @@ def second(
         groups.get(k, k)
         for (k,) in db.execute("SELECT id FROM jobs WHERE application!='none'")
     }
+    applied.update(historical(db, groups))
     latest = {}
     for key, did in db.execute(
         "SELECT job,max(id) FROM decisions GROUP BY job ORDER BY max(id)"
@@ -249,3 +256,11 @@ def summary(db: sqlite3.Connection, groups: dict[int, int]) -> str:
         )
         or "No recorded decisions."
     )
+
+
+def historical(db: sqlite3.Connection, groups: dict[int, int]) -> set[int]:
+    """Matched tracker submissions suppress recommendations without changing stages."""
+    return {
+        groups.get(k, k)
+        for (k,) in db.execute("SELECT job FROM historical_apps WHERE job IS NOT NULL")
+    }

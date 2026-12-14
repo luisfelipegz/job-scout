@@ -397,3 +397,57 @@ def test_private_rejection_sync(db: sqlite3.Connection) -> None:
     with pytest.raises(ValueError, match="reconciliation"):
         sync(db, KEY, api)
     assert db.execute("SELECT feedback FROM jobs").fetchone()[0] == "not_qualified"
+
+
+def test_history_read_only_and_repeat(db: sqlite3.Connection) -> None:
+    from job_scout import lifecycle
+    from job_scout.sheets.reconcile import reconcile
+
+    values = [46001, "Example", "Research"] + [""] * 12
+    values[7] = (
+        "https://example.org/search/other\nhttps://example.org/jobs/55?utm_campaign=x"
+    )
+    values[11] = "Original stage"
+    records = {5: values}
+    baseline = db.total_changes
+    assert "verified 1" in reconcile(db, records, KEY)
+    assert db.total_changes == baseline
+    reconcile(db, records, KEY, True)
+    changes = db.total_changes
+    reconcile(db, records, KEY, True)
+    assert db.total_changes == changes
+    assert lifecycle.historical(db, {1: 1}) == {1}
+    assert tuple(
+        db.execute("SELECT submitted,stage FROM historical_apps").fetchone()
+    ) == (46001, "Original stage")
+    assert tuple(db.execute("SELECT feedback,application FROM jobs").fetchone()) == (
+        "unseen",
+        "none",
+    )
+    assert not db.execute("SELECT * FROM decisions").fetchall()
+    with pytest.raises(ValueError):
+        reconcile(db, records, "other", True)
+    assert lifecycle.historical(db, {1: 1}) == {1}
+
+
+def test_ambiguous_tracker_matches(db: sqlite3.Connection) -> None:
+    from job_scout.sheets.reconcile import match
+
+    r = [46001, "Example", "Research"] + [""] * 12
+    assert match(db, {5: r})[0].status == "hold"
+    r[7] = "https://example.org/jobs/55"
+    assert all(x.job is None for x in match(db, {5: r, 6: r}))
+    r[2] = "Research Director"
+    assert match(db, {5: r})[0].status == "hold"
+    r[1] = "Other employer"
+    assert match(db, {5: r})[0].job is None
+
+
+def test_multiple_links_prevent_duplicate_application(db: sqlite3.Connection) -> None:
+    api = Server()
+    row(api.data["sheets"][1], 5)[7] = literal(
+        "https://example.org/other\nhttps://example.org/jobs/55"
+    )
+    with pytest.raises(ValueError, match="existing"):
+        sync(db, KEY, api, dry=True, action=APPLY)
+    assert api.writes == 0

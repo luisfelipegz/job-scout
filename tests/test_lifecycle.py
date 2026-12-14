@@ -255,3 +255,74 @@ def test_contract_and_student_evidence() -> None:
         description="Currently enrolled in a graduate program.",
     )
     assert "student role" in SET.assess(job).reason
+
+
+def test_second_look_outcome(tmp_path: Path) -> None:
+    from job_scout.monitor import outcomes
+
+    with storage.database(tmp_path / "outcome.db", create=True) as db:
+        scan(db, replace(BASE, description=f"{BASE.description} US citizens only."))
+        storage.track(db, 1, "skipped", None, None, reason="eligibility")
+        scan(db, BASE)
+        assert outcomes(db, {1: 1}) == {"no subsequent decision": 1, "announced": 1}
+        storage.track(db, 1, "interested", None, None)
+        storage.track(db, 1, None, "applied", None)
+        assert outcomes(db, {1: 1}) == {
+            "interested": 1,
+            "no subsequent decision": 0,
+            "announced": 1,
+        }
+
+
+def test_historical_eligibility_mask(tmp_path: Path) -> None:
+    import csv
+    import json
+    from dataclasses import asdict
+
+    from job_scout.calibration.historical import compare, load
+
+    db = sqlite3.connect(":memory:")
+    db.execute("create table observations(day,job,record)")
+    data = []
+    for k in range(1, 20):
+        job = replace(BASE, job_id=str(k), url=f"https://example.org/jobs/{k}")
+        db.execute(
+            "insert into observations values('day',?,?)",
+            (-k, json.dumps({"job": asdict(job)})),
+        )
+        data.append(
+            [
+                f"H{k}",
+                "historical human review",
+                "day",
+                job.company,
+                job.title,
+                job.url,
+                0 if k < 4 else 3,
+                "" if k < 4 else 3,
+                "INELIGIBLE" if k <= 4 else "",
+            ]
+        )
+    path = tmp_path / "labels.csv"
+    with path.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(
+            [
+                "pilot_id",
+                "source",
+                "review_date_folder",
+                "employer",
+                "title",
+                "url",
+                "original_rating",
+                "technical_evidence_grade",
+                "eligibility",
+            ]
+        )
+        w.writerows(data)
+    rows = load(db, path, SET)
+    assert len(rows) == 16 and rows[0].key == "H4" and rows[0].grade == 3
+    assert "scores changed 0" in compare(rows)
+    path.write_text(path.read_text().replace("H4,", "H3,"))
+    with pytest.raises(ValueError, match="Duplicate"):
+        load(db, path, SET)

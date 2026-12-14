@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from job_scout import freshness, lifecycle, registry, storage
+from job_scout import freshness, lifecycle, monitor, registry, storage
 from job_scout.appointments import VERIFY, appointment
 from job_scout.config import Company, load_companies
 from job_scout.discovery import broaden, tags
@@ -235,7 +235,7 @@ def daily(
                     "SELECT count(*) FROM checkpoints WHERE run=?", (prior["id"],)
                 ).fetchone()[0]
                 partial, _ = digest_for_run(
-                    db, prior["id"], previous, prior["started"], count
+                    db, prior["id"], previous, prior["started"], count, interrupted=True
                 )
                 db.execute(
                     "UPDATE runs SET digest=?, incomplete=1 WHERE id=?",
@@ -355,6 +355,8 @@ def digest_for_run(
     started: str,
     total: int,
     timing: freshness.Freshness = freshness.DEFAULT,
+    *,
+    interrupted: bool = False,
 ) -> tuple[str, int]:
     counts: Counter[str] = Counter()
     alerts = []
@@ -373,13 +375,7 @@ def digest_for_run(
             key, event = entry if len(entry) == 2 else entry[3:5]
             candidates[key] = event
     groups, links = registry.link(db)
-    blocked = {
-        groups[r[0]]
-        for r in db.execute(
-            "SELECT id FROM jobs WHERE feedback!='unseen' OR application!='none'"
-        )
-        if r[0] in groups
-    }
+    blocked = tracked_groups(db, groups)
     known = {
         groups[r[0]]
         for r in db.execute(
@@ -415,11 +411,28 @@ def digest_for_run(
             )
         ),
     ]
+    invitations = (
+        lifecycle.second(db, groups, announce=True)
+        if mode == "daily" and not interrupted
+        else []
+    )
+    if mode == "daily" and not alerts and not interrupted:
+        active = {
+            r[0]: "cached"
+            for r in db.execute(
+                """SELECT jobs.id FROM jobs JOIN sources USING(source,board)
+        JOIN scans USING(source,board)
+        WHERE scans.run=? AND misses=0 AND queue!='audit' AND sources.status='active' AND access='public'""",
+                (run,),
+            )
+        }
+        ranked = available(
+            db, active, groups, timing, datetime.fromisoformat(storage.now())
+        )
+        lines.append(monitor.report(db, groups, ranked, run=run))
     lines.extend(render(selected))
-    if mode == "daily":
-        invitations = lifecycle.second(db, groups, announce=True)
-        if invitations:
-            lines.extend(["", "Second Look", *invitations])
+    if invitations:
+        lines.extend(["", "Second Look", *invitations])
     if updates:
         lines.extend(["\nChanges to tracked jobs", *updates])
     if links:
@@ -547,11 +560,44 @@ def render(selected: dict[str, list[list[str]]]) -> list[str]:
     return lines
 
 
+def tracked_groups(db: sqlite3.Connection, groups: dict[int, int]) -> set[int]:
+    """Suppress entire verified identities, preserving each source record."""
+    seen = lifecycle.historical(db, groups)
+    seen.update(
+        groups[k]
+        for (k,) in db.execute(
+            "SELECT id FROM jobs WHERE feedback!='unseen' OR application!='none'"
+        )
+        if k in groups
+    )
+    return seen
+
+
+def available(
+    db: sqlite3.Connection,
+    candidates: dict[int, str],
+    groups: dict[int, int],
+    timing: freshness.Freshness,
+    as_of: datetime,
+    search: Search | None = None,
+) -> list[tuple[int, str]]:
+    seen = tracked_groups(db, groups)
+    result = []
+    for item in listings(db, candidates, timing, as_of, search):
+        group = groups[item.key]
+        if group not in seen:
+            seen.add(group)
+            result.append((item.key, item.queue))
+    return result
+
+
 def current(
     db: sqlite3.Connection,
     companies: list[Company],
     timing: freshness.Freshness,
     search: Search | None = None,
+    *,
+    monitor_only: bool = False,
 ) -> str:
     allowed = {(c.provider, c.board_id) for c in companies}
     candidates = {
@@ -561,14 +607,17 @@ def current(
         if (r["source"], r["board"]) in allowed
     }
     groups, _ = registry.link(db, persist=False)
-    blocked = {
-        groups[r[0]]
-        for r in db.execute(
-            "SELECT id FROM jobs WHERE feedback!='unseen' OR application!='none'"
-        )
-        if r[0] in groups
-    }
+    blocked = tracked_groups(db, groups)
     stamp = storage.now()
+    if monitor_only:
+        ranked = available(
+            db, candidates, groups, timing, datetime.fromisoformat(stamp), search
+        )
+        return (
+            monitor.report(db, groups, ranked, detail=True)
+            + "\nSecond Look\n"
+            + ("\n".join(lifecycle.second(db, groups)) or "None pending.")
+        )
     selected = ordered(
         db,
         candidates,
@@ -588,14 +637,21 @@ def history(db: sqlite3.Connection, args: argparse.Namespace) -> str:
     if getattr(args, "feedback_summary", False):
         groups = registry.link(db, persist=False)[0]
         return lifecycle.summary(db, groups)
+    tracker = {
+        k: f" | tracker row {n} | {stage}"
+        for k, n, stage in db.execute(
+            "SELECT job,sheet_row,stage FROM historical_apps WHERE job IS NOT NULL"
+        )
+    }
     if args.id is None:
         rows = db.execute("SELECT * FROM jobs ORDER BY id")
         return (
             "\n".join(
-                describe(r)
+                describe(r) + tracker.get(r["id"], "")
                 for r in rows
                 if (
                     not args.tracked
+                    or r["id"] in tracker
                     or r["feedback"] != "unseen"
                     or r["application"] != "none"
                 )
@@ -613,7 +669,7 @@ def history(db: sqlite3.Connection, args: argparse.Namespace) -> str:
         (args.id,),
     ).fetchone()
     lines = [
-        describe(row),
+        describe(row) + tracker.get(args.id, ""),
         freshness.assess(
             publication, datetime.fromisoformat(storage.now()), freshness.load()
         ).detail,
@@ -668,6 +724,11 @@ def main(argv: Sequence[str]) -> int:
     search.add_argument("--freshness", type=Path)
     mode = search.add_mutually_exclusive_group()
     mode.add_argument(
+        "--monitor",
+        action="store_true",
+        help="Current local coverage, feedback and stability",
+    )
+    mode.add_argument(
         "--current",
         action="store_true",
         help="Order all cached active recommendations as of now",
@@ -701,13 +762,14 @@ def main(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
     status = 0
     try:
-        if args.command == "daily" and args.current:
+        if args.command == "daily" and (args.current or args.monitor):
             with storage.database() as db:
                 output = current(
                     db,
                     load_companies(args.config),
                     freshness.load(args.freshness),
                     load_search(args.search) if args.search.exists() else Search(),
+                    monitor_only=args.monitor,
                 )
         elif args.command == "daily" and not args.last:
             companies = load_companies(args.config)
@@ -757,7 +819,7 @@ def main(argv: Sequence[str]) -> int:
     if (
         args.command == "daily"
         and args.sync_leads
-        and not any((args.rescore, args.current, args.last, status))
+        and not any((args.rescore, args.current, args.monitor, args.last, status))
     ):
         from job_scout.sheets.cli import main as sheets
 

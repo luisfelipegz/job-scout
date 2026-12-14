@@ -443,3 +443,21 @@ def test_optional_sheets_failure_keeps_local_discovery() -> None:
     with database() as db:
         assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 1
         assert db.execute("SELECT digest FROM runs").fetchone()[0]
+
+
+def test_monitor_complete_runs_only(capsys: pytest.CaptureFixture[str]) -> None:
+    run(feed(ONE, TWO))
+    assert "Active recommendations 2" in capsys.readouterr().out
+    run(FetchResult((), "failed", 0, 0, ("offline",)), 1)
+    run(feed(ONE, TWO))
+    assert "Compared with daily #1 — Overlap 100.0%" in capsys.readouterr().out
+    assert main(["track", "1", "--feedback", "skipped", "--reason", "timing"]) == 0
+    assert main(["daily", "--monitor"]) == 0
+    first = capsys.readouterr().out
+    assert "skipped / timing 1" in first and "left 1" in first
+    assert "No recorded decision (all local groups) 1" in first
+    assert main(["daily", "--monitor"]) == 0
+    assert first.endswith(capsys.readouterr().out)
+    with database() as db:
+        assert [r[0] for r in db.execute("SELECT run FROM monitoring")] == [1, 3]
+        assert db.execute("SELECT count(*) FROM evaluations").fetchone()[0] == 2

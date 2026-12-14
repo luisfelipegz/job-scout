@@ -87,13 +87,35 @@ def main(argv: list[str]) -> int:
         "action", choices=("validate", "baseline", "compare", "explain")
     )
     parser.add_argument(
-        "--dataset", choices=("reviewed-top30",), default="reviewed-top30"
+        "--dataset", choices=("reviewed-top30", "h1"), default="reviewed-top30"
     )
+    parser.add_argument("--labels", type=Path)
     parser.add_argument("--job-id", type=int)
     parser.add_argument("--import-markdown", type=Path)
     args = parser.parse_args(argv)
     root = data.ROOT
     try:
+        if args.dataset == "h1":
+            from . import historical
+
+            if args.action != "compare" or not args.labels or args.import_markdown:
+                parser.error("Use eval compare --dataset h1 --labels PATH")
+            settings = load_settings(
+                argparse.Namespace(
+                    profile=Path("private/profile.toml"),
+                    search=Path("private/search.toml"),
+                    priority=None,
+                )
+            )
+            with closing(
+                sqlite3.connect("file:private/h1/sources.sqlite3?mode=ro", uri=True)
+            ) as archive:
+                print(
+                    historical.compare(historical.load(archive, args.labels, settings))
+                )
+            return 0
+        if args.labels:
+            parser.error("--labels requires --dataset h1")
         if root.resolve() != Path.cwd() / root:
             raise ValueError("Refusing redirected dataset directory")
         root.mkdir(parents=True, exist_ok=True, mode=0o700)

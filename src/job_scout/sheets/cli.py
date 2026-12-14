@@ -4,12 +4,14 @@ import argparse
 import sqlite3
 import sys
 from collections.abc import Sequence
+from contextlib import closing
 
 import httpx
 
 from job_scout import storage
 from job_scout.sheets import google
 from job_scout.sheets.plan import Action
+from job_scout.sheets.reconcile import reconcile
 from job_scout.sheets.sync import state_for, sync
 from job_scout.sheets.workbook import Book
 
@@ -19,6 +21,8 @@ def main(argv: Sequence[str], *, daily_only: bool = False) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("auth")
     commands.add_parser("status")
+    history = commands.add_parser("reconcile")
+    history.add_argument("--save-local", action="store_true")
     run = commands.add_parser("sync")
     mode = run.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
@@ -44,6 +48,20 @@ def main(argv: Sequence[str], *, daily_only: bool = False) -> int:
                 api.token(authorize=True)
                 tracker = Book(api.request(), key)
                 print(f"Authorized. Dashboard applications {tracker.total}. No writes.")
+                return 0
+            if args.command == "reconcile":
+                records = Book(api.request(), key).records
+                if args.save_local:
+                    with storage.database() as local:
+                        print(reconcile(local, records, key, True))
+                else:
+                    with closing(
+                        sqlite3.connect(
+                            storage.DATABASE.resolve().as_uri() + "?mode=ro", uri=True
+                        )
+                    ) as preview:
+                        preview.row_factory = sqlite3.Row
+                        print(reconcile(preview, records, key))
                 return 0
             with storage.database() as db:
                 if args.command == "status":

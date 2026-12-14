@@ -69,3 +69,26 @@ Choose one workflow. Repeat it with the same arguments and `--approve CODE` only
 A failed acknowledgement leaves `pending.json` in the private directory. Run a dry run to check the outcome. If the batch is confirmed, normal sync finalizes local state without submitting it again. A mismatch blocks automatic retry. Check the private plan, pre-write snapshot, actual rows and version history before any manual recovery. Keep the journal until the remote outcome is known. Restore the matching private SQLite backup if local linkage was lost.
 
 The workbook snapshots, plan, credentials, reports and database are sensitive and unencrypted. Keep the folder owner-only, remove obsolete backups after verification, and revoke access in Google account settings before deleting tokens when disconnecting. Never share those files or commit them.
+
+### Historical application reconciliation
+
+```bash
+python -m job_scout sheets reconcile
+python -m job_scout sheets reconcile --save-local
+```
+
+Both commands only read the spreadsheet. The first previews matches. The
+second refreshes a private local index of tracker rows, submission dates,
+stages, identity hashes and verified posting links. Rerun it after manual
+tracker changes to refresh this index. It does not create two-way bindings or
+overwrite local feedback, application stages, CV choices or notes. The existing
+explicit sync and link commands remain separate.
+
+The matcher checks each URL in a cell, preserving job identifiers and ignoring
+known tracking parameters. It requires a direct posting URL containing the
+provider ID, a matching employer and normalized title, and one unambiguous
+posting group. Repeated URLs and conflicting matches are held. A shared title
+alone cannot confirm a submission. A verified group is suppressed from daily
+recommendations and Second Look regardless of the original application stage.
+Unmatched applications still contribute to tracker row counts. These counts
+are never added to local submissions to estimate unique applications.

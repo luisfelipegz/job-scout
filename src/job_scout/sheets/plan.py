@@ -46,6 +46,11 @@ def urlkey(url: str) -> str:
     return storage.canonical(url) if url.startswith(("http://", "https://")) else ""
 
 
+def urls(cell: str) -> set[str]:
+    """A tracker cell can contain both an aggregator and a direct ATS URL."""
+    return {urlkey(x) for x in re.findall(r"https?://[^\s<>\"]+", cell)}
+
+
 @dataclass(frozen=True)
 class Action:
     job: int
@@ -163,8 +168,7 @@ def build(
     by_url: dict[str, set[int]] = defaultdict(set)
     by_name: dict[str, set[int]] = defaultdict(set)
     for n, record in book.records.items():
-        key = urlkey(str(record[7]))
-        if key:
+        for key in urls(str(record[7])):
             by_url[key].add(n)
         by_name[identity(record[1], record[2])].add(n)
     for label, index in [("URL", by_url), ("company/title", by_name)]:
