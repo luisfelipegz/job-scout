@@ -232,3 +232,11 @@ With the private review archive and local pilot database available, run
 `python -m job_scout eval validate` followed by `python -m job_scout eval baseline`.
 See [the calibration guide](docs/CALIBRATION.md) for snapshot import, explanations,
 metrics and opt-in comparisons. Daily discovery never uses these experiments.
+
+### Multi-source discovery pilot
+
+Run `python -m job_scout expand` for an offline comparison or explicitly use
+`python -m job_scout expand --collect --shadow` to fetch public US employer
+postings and compare experimental scores privately. See the
+[discovery guide](docs/EXPANSION.md) for source access, limits, reports and
+the isolated review workflow.

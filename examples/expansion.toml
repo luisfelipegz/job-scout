@@ -1,0 +1,23 @@
+[smartrecruiters]
+boards = ["LLNL", "WesternDigital", "BoschGroup", "HarvardUniversity", "AbbVie", "ServiceNow", "Experian"]
+budget = 230
+interval = 0.65
+workers = 2
+details_per_board = 85
+
+[adzuna]
+enabled = false
+budget = 16
+interval = 3.0
+pages = 2
+metros = ["New York", "Chicago", "San Francisco", "Los Angeles", "Miami"]
+
+[queries]
+quantitative = ["quantitative researcher", "quantitative analyst", "systematic researcher", "quantitative trader", "quantitative finance"]
+statistics = ["data scientist", "applied statistician", "research data scientist", "statistical scientist", "decision scientist", "biostatistician", "statistician", "data science"]
+ml = ["AI research scientist", "applied scientist", "machine learning", "ML scientist", "ML research engineer", "computer vision", "deep learning"]
+research = ["research scientist", "computational scientist", "experimental research scientist", "applied researcher", "research engineer", "research fellow", "research associate", "postdoctoral researcher"]
+physics = ["research physicist", "computational physicist", "experimental physicist", "detector scientist", "physicist", "physics", "optical scientist", "photonics"]
+instrumentation = ["semiconductor research engineer", "device characterization", "reliability engineer", "experimental device scientist", "instrumentation", "radiation effects", "wafer", "metrology", "semiconductor", "process integration", "characterization engineer"]
+modeling = ["simulation scientist", "computational scientist", "numerical modeling", "scientific simulation", "computational research scientist", "simulation", "modeling", "numerical methods", "optimization"]
+scientific_software = ["scientific software", "research software", "scientific computing", "high performance computing", "research engineer", "computational science", "HPC"]
