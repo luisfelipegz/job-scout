@@ -84,7 +84,7 @@ Covers FR-011, FR-012 and FR-016.
 - [x] Add private feedback, application status history and a [manual daily digest](DAILY.md).
 - [x] V-E0 adds eight overlapping discovery areas and audits category-only exclusions independently of fit-v3.
 - [x] V-E1 adds a persistent registry, source health, paced retrieval, resumable board checkpoints and reversible cross-source links.
-- [ ] V-E2 requires review before adding 40 verified employers. Reserve five distinct primary employers per area, with overlapping secondary tags. Verify official links, ownership, retrieval permissions, sample completeness and deduplication before enabling each board.
+- [x] V-E2 expanded the live pilot from 31 to 71 employers across eight areas. See the [board verification workflow](DAILY.md#expanding-employer-coverage). Review results before the next expansion.
 - [ ] Measure coverage, failures and incremental relevant opportunities before growing to 300 and later 500+ employers. Require explicit access and retention policies for future general and specialist search services.
 - [ ] Run a seven-day local pilot after review.
 

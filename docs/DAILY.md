@@ -111,3 +111,13 @@ Other area keys are `quantitative`, `statistics`, `ml`, `research` and `instrume
 The worker pool allows four simultaneous boards at most and one per provider. Daily request starts are spaced at least one second apart for Greenhouse and Ashby and 1.5 seconds for Lever. This includes pagination. Daily retries transient failures twice with exponential backoff and jitter. Long or invalid Retry-After instructions on HTTP 429 or 503 defer that provider for the rest of the run. Respect any outstanding provider cooldown before starting another run.
 
 Rerun the same command after interruption. Completed boards and their digest entries are checkpointed together. An interrupted board restarts from its first page. A completed partial or failed scan is reported and retried on the next full run. Changed settings or run mode finalize the interrupted digest separately and start a fresh pass. The local lock file may remain after exit. The OS releases the lease automatically.
+
+## Expanding employer coverage
+
+V-E2 used the existing Greenhouse, Lever and Ashby adapters. The employer list, careers links, live posting counts and recommendations stay in private local storage. A fresh checkout uses the boards you configure.
+
+1. Back up the database and configuration with Job Scout closed. Run a live baseline and save the digest and registry coverage privately.
+2. Verify the employer or hosted careers page, public API access and a current job title and application link. Skip inaccessible, empty or incomplete boards. Use only permitted sources.
+3. Append a company table for each approved employer to the private configuration. Put its primary area first in the optional `areas` list. Count the employer once for planning. In this pilot each of the eight areas gained five employers.
+4. Run `python -m job_scout daily` and check both `registry` and `registry --coverage`. Compare source keys and canonical application URLs against the baseline. Distinct URLs can still advertise the same vacancy in several locations. Review shared requisitions before interpreting counts as independent openings.
+5. Compare the new digest with prior queues and verify that existing IDs, feedback, applications and historical events survived. Discovery tags overlap. An employer's primary area alone cannot establish the technical content of a job.
