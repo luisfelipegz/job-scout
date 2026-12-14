@@ -4,6 +4,7 @@ import random
 import re
 import statistics
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -11,6 +12,7 @@ from job_scout.appointments import appointment
 from job_scout.daily import Settings
 from job_scout.discovery import AREAS, tags
 from job_scout.providers.common import date
+from job_scout.screening import contract as is_contract
 
 from .options import Access, options
 from .sources import Listing
@@ -79,13 +81,11 @@ def metrics(
         and published
         and 0 <= (now - published).total_seconds() <= 7 * 86400
     )
-    contract = bool(
-        re.search(
-            r"\b(?:contractor|contract(?: position| role)?|freelance)\b",
-            job.title + " " + item.employment,
-            re.IGNORECASE,
-        )
+    contract = is_contract(
+        replace(job, employment_type=item.employment or job.employment_type)
     )
+    if contract or geo["eligibility"] == "ineligible":
+        queue = "audit"
     advanced = advanced_role(
         job.title, job.description or "", settings.policy.advanced_threshold
     )
@@ -106,6 +106,15 @@ def metrics(
     )
     return {
         "id": key,
+        "screening_exclusions": [
+            why
+            for applies, why in (
+                (contract, "Contract or temporary appointment"),
+                (geo["eligibility"] == "ineligible", "Explicit authorization conflict"),
+                (preference.action == "exclude", preference.reason),
+            )
+            if applies
+        ],
         "appointment": preference.action,
         "appointment_reason": preference.reason,
         "company": job.company,

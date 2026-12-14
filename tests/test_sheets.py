@@ -380,3 +380,20 @@ def test_snapshot_never_authorizes(db: sqlite3.Connection) -> None:
     with pytest.raises(ValueError, match="Initialize"):
         sync(db, KEY, api, daily_only=True)
     assert api.writes == 0
+
+
+def test_private_rejection_sync(db: sqlite3.Connection) -> None:
+    api = Server()
+    approved(db, api)
+    storage.track(db, 1, "not_qualified", None, "local only", reason="technical")
+    sync(db, KEY, api)
+    count = api.writes
+    sync(db, KEY, api)
+    assert api.writes == count
+    cells = row(api.data["sheets"][5], 2)
+    assert cells[14]["userEnteredValue"]["stringValue"] == "Dismissed"
+    assert "local only" not in str(api.data)
+    cells[14] = literal("Interested")
+    with pytest.raises(ValueError, match="reconciliation"):
+        sync(db, KEY, api)
+    assert db.execute("SELECT feedback FROM jobs").fetchone()[0] == "not_qualified"

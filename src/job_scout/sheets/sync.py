@@ -32,7 +32,7 @@ def commit(
             "CREATE TABLE IF NOT EXISTS sheet_sync(book TEXT PRIMARY KEY,state TEXT NOT NULL)"
         )
         for k, feedback, stage, note in updates:
-            storage.track(db, k, feedback, stage, note)
+            storage.track(db, k, feedback, stage, note, origin="sheets")
         db.execute(
             "INSERT OR REPLACE INTO sheet_sync VALUES(?,?)", (key, json.dumps(data))
         )

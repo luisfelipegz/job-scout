@@ -1,13 +1,14 @@
-"""Conservative offline triage. No legal determination or production adjustment."""
+"""Shared authorization evidence and pilot location checks. No legal determination."""
 
 import re
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from job_scout.locations import _options, _state
 from job_scout.priority import Policy, geography
 
-from .sources import Listing
+if TYPE_CHECKING:
+    from .sources import Listing
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,7 @@ ALIASES = {
 }
 
 
-def options(item: Listing, policy: Policy, access: Access) -> dict[str, Any]:
+def options(item: "Listing", policy: Policy, access: Access) -> dict[str, Any]:
     job = item.job
     places = []
     for i, office in enumerate(item.offices or (job.location or "",)):

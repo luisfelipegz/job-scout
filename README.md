@@ -240,3 +240,42 @@ Run `python -m job_scout expand` for an offline comparison or explicitly use
 postings and compare experimental scores privately. See the
 [discovery guide](docs/EXPANSION.md) for source access, limits, reports and
 the isolated review workflow.
+
+### Feedback and Second Look
+
+Daily discovery keeps a local history of evaluations and decisions. The first
+run after upgrading imports existing snapshots and refreshes changed rules.
+Use `python -m job_scout daily --rescore` to do that offline. Later runs reuse
+unchanged assessments. No grading exercise is required.
+
+```bash
+python -m job_scout track 42 --feedback skipped --reason timing
+python -m job_scout history 42 --details
+python -m job_scout history --feedback-summary
+python -m job_scout second-look
+```
+
+Use a local posting ID. Feedback choices include `interested`, `skipped`,
+`revisit`, `not_qualified`, `not_interested` and the older `dismissed`.
+Optional reasons include technical, seniority, eligibility, timing, preference
+and other. A skip without a reason remains unspecified. Use `--feedback unseen`
+to explicitly reset the current decision. Record actual submissions separately
+with `--application applied` or the existing Sheets application workflow.
+
+Daily alerts group verified identities and suppress tracked jobs. Second Look
+compares current evidence against the decision snapshot. Examples include
+removal of an authorization barrier, resolution of a required gap or a ten-point
+fit gain. Paused jobs can also return after a twelve-point priority gain or
+promotion under new settings. Preference rejections stay quiet. An invitation
+appears once per decision, remains inspectable while justified and never
+changes a decision or application.
+
+The local SQLite evaluations table stores model and rule versions, content
+and settings fingerprints, evidence, queue and change reasons. Bump
+`lifecycle.RULES` when changing assessment logic. Legacy snapshots use the
+last observation time as a proxy. Earlier events remain intact. The pilot
+keeps its own observation IDs and reports outside production tracking.
+
+Sheets uses the existing Revisit status for skips and Dismissed for explicit
+rejections. Reasons and Second Look stay local. Conflicting edits require
+reconciliation. Check `python -m job_scout sheets sync --dry-run` before sync.

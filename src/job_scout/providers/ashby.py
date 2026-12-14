@@ -26,6 +26,7 @@ def _normalize(row: object, company: Company) -> JobPosting | None:
         return None
     return JobPosting(
         source="ashby",
+        employment_type=text(row.get("employmentType")),
         board_id=company.board_id,
         job_id=key,
         company=company.name,

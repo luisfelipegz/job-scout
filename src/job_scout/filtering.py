@@ -8,6 +8,7 @@ from job_scout.classification import classify, match
 from job_scout.eligibility import Assessment, Status, assess
 from job_scout.models import JobPosting
 from job_scout.preferences import Search
+from job_scout.screening import contract
 
 # Existing search files used these role labels in the combined exclusion list.
 _ROLE_WORDS = {
@@ -47,7 +48,8 @@ def _student_role(job: JobPosting) -> bool:
         ):
             continue
         if re.search(
-            r"\b(?:(?:must (?:currently )?be|are required to be) (?:currently )?enrolled in (?:an? )?(?:college|university|degree|graduate|undergraduate|accredited|bachelor|master|phd)|"
+            r"\b(?:currently enrolled (?:in|at) (?:an? )?(?:college|university|degree|graduate|undergraduate|accredited|bachelor|master|phd)|"
+            r"(?:must (?:currently )?be|are required to be) (?:currently )?enrolled in (?:an? )?(?:college|university|degree|graduate|undergraduate|accredited|bachelor|master|phd)|"
             r"(?:must be|open only to) (?:an? )?(?:current |graduate |undergraduate |full.time )?students?|"
             r"(?<!no )(?:student |university |college )enrollment (?:is )?required)\b",
             clause,
@@ -85,10 +87,18 @@ _BORDERLINE = (
 )
 
 
-def evaluate(job: JobPosting, search: Search, *, borderline: bool = False) -> Decision:
+def evaluate(
+    job: JobPosting,
+    search: Search,
+    *,
+    borderline: bool = False,
+    actionable: bool = False,
+) -> Decision:
     categories = classify(job, search)
     eligibility = assess(job, search.constraints)
     excluded = []
+    if actionable and contract(job):
+        excluded.append("Contractor or temporary contract appointment")
     notes = []
     rule = appointment(job, search)
     if rule.action == "exclude":
@@ -140,7 +150,10 @@ def evaluate(job: JobPosting, search: Search, *, borderline: bool = False) -> De
             excluded.append("no target category matched")
     if match(job.title, search.exclude_titles):
         excluded.append("excluded title phrase matched")
-    if search.exclude_student_only and _student_role(job):
+    if (
+        search.exclude_student_only
+        or match(job.title, ("intern", "internship", "co-op"))
+    ) and _student_role(job):
         excluded.append("student role or explicit enrollment requirement")
     for index, keyword in enumerate(search.exclude, 1):
         if match(job.title, (keyword,)):

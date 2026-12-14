@@ -8,23 +8,26 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from job_scout import freshness, registry, storage
+from job_scout import freshness, lifecycle, registry, storage
 from job_scout.appointments import VERIFY, appointment
 from job_scout.config import Company, load_companies
 from job_scout.discovery import broaden, tags
-from job_scout.eligibility import Assessment, Check
-from job_scout.filtering import evaluate
+from job_scout.eligibility import Assessment, Check, Status
+from job_scout.expansion.options import Access
+from job_scout.filtering import Decision, evaluate
 from job_scout.models import FetchResult, JobPosting
 from job_scout.preferences import Search, load_search
 from job_scout.priority import Policy, local_policy
 from job_scout.profile import Profile, load_profile
 from job_scout.providers.common import valid_url
+from job_scout.ranking import Fit
 from job_scout.refinement import refine, refined_fit
 from job_scout.retrieval import retrieve
+from job_scout.screening import access_for, restrictions
 from job_scout.views import Opportunity
 
 
@@ -35,27 +38,86 @@ class Settings:
     policy: Policy
     signature: str
     timing: freshness.Freshness = freshness.DEFAULT
+    access: Access = field(default_factory=Access)
 
     def assess(
         self, job: JobPosting, evidence: dict[str, str] | None = None
     ) -> Opportunity:
-        decision = broaden(job, evaluate(job, self.search, borderline=True), evidence)
+        decision = broaden(
+            job, evaluate(job, self.search, borderline=True, actionable=True), evidence
+        )
         fit = refined_fit(job, self.profile, self.search)
         if fit.score is not None and fit.score < self.profile.minimum_score:
             decision = replace(
                 decision,
                 exclusions=(*decision.exclusions, "below minimum technical score"),
             )
-        return refine(job, decision, fit, self.profile, self.search, self.policy)
+        return self.screen(job, decision, fit)
+
+    def screen(self, job: JobPosting, decision: Decision, fit: Fit) -> Opportunity:
+        """Apply the same practical checks in daily and interactive fit-v3 views."""
+        status, signals = restrictions(job, self.access)
+        practical = self.search
+        # A future sponsorship need alone does not settle current authorization.
+        if self.access.opt and any(
+            c.rule == "sponsorship" and c.status == Status.INELIGIBLE
+            for c in decision.eligibility.checks
+        ):
+            practical = replace(
+                self.search,
+                constraints=replace(self.search.constraints, needs_sponsorship=False),
+            )
+            fresh = evaluate(job, practical, borderline=True, actionable=True)
+            decision = replace(
+                decision,
+                eligibility=fresh.eligibility,
+                exclusions=tuple(
+                    x
+                    for x in decision.exclusions
+                    if x != "hard constraint failed" or x in fresh.exclusions
+                ),
+            )
+            signals["future sponsorship"] = (
+                "No sponsorship. Verify current authorization, training and future continuation."
+            )
+
+        if status == "ineligible":
+            decision = replace(
+                decision,
+                exclusions=(
+                    *decision.exclusions,
+                    "Explicit authorization conflict: " + ", ".join(signals),
+                ),
+            )
+        row = refine(job, decision, fit, self.profile, practical, self.policy)
+        if decision.exclusions:
+            row = replace(row, reason=", ".join(decision.exclusions))
+        if signals:
+            auth = row.priority.authorization
+            check = Check(
+                "access evidence",
+                Status.INELIGIBLE if status == "ineligible" else Status.UNKNOWN,
+                "; ".join(f"{k}: {v}" for k, v in signals.items()),
+            )
+            auth = Assessment((*auth.checks, check))
+            row = replace(row, priority=replace(row.priority, authorization=auth))
+            if "future sponsorship" in signals and row.queue != "audit":
+                row = replace(row, queue="review", reason=signals["future sponsorship"])
+            if status == "ineligible":
+                row = replace(row, queue="audit", reason=", ".join(decision.exclusions))
+        return row
 
 
 def load_settings(args: argparse.Namespace) -> Settings:
     profile = load_profile(args.profile)
     search = profile.search(load_search(args.search))
     policy = local_policy(args.priority, args.profile)
+    access = access_for(args.profile)
     # No raw configuration in the database. Bump this tag if the pipeline changes.
     signature = hashlib.sha256(
-        repr(("daily-v3", "fit-v3", profile, search, policy)).encode()
+        repr(
+            ("daily-v3", "fit-v3", lifecycle.RULES, profile, search, policy, access)
+        ).encode()
     ).hexdigest()
     return Settings(
         profile,
@@ -63,6 +125,7 @@ def load_settings(args: argparse.Namespace) -> Settings:
         policy,
         signature,
         freshness.load(getattr(args, "freshness", None)),
+        access,
     )
 
 
@@ -203,11 +266,9 @@ def daily(
             old = storage.find(db, job)
             digest = storage.fingerprint(job)
             needs_score = (
-                offline
-                or old is None
+                old is None
                 or digest != old["content_hash"]
                 or settings.signature != old["settings"]
-                or old["misses"] >= 2
             )
             evidence = tags(job) if needs_score else {}
             prepared.append(
@@ -236,6 +297,8 @@ def daily(
                 )
                 counts[event] += 1
                 if row is None:
+                    if event == "reopened" and old and old["queue"] != "audit":
+                        entries.append((key, event))
                     continue
                 registry.observe(
                     db,
@@ -250,7 +313,7 @@ def daily(
                     counts["tracked"] += 1
                     if (
                         event in ("changed", "reopened")
-                        and old["feedback"] != "dismissed"
+                        and old["feedback"] not in lifecycle.PAUSED
                     ):
                         updates.append(
                             f"#{key} [{event}] {job.company} | {job.title} | {old['feedback']} | {old['application']}"
@@ -353,6 +416,10 @@ def digest_for_run(
         ),
     ]
     lines.extend(render(selected))
+    if mode == "daily":
+        invitations = lifecycle.second(db, groups, announce=True)
+        if invitations:
+            lines.extend(["", "Second Look", *invitations])
     if updates:
         lines.extend(["\nChanges to tracked jobs", *updates])
     if links:
@@ -518,6 +585,9 @@ def current(
 
 
 def history(db: sqlite3.Connection, args: argparse.Namespace) -> str:
+    if getattr(args, "feedback_summary", False):
+        groups = registry.link(db, persist=False)[0]
+        return lifecycle.summary(db, groups)
     if args.id is None:
         rows = db.execute("SELECT * FROM jobs ORDER BY id")
         return (
@@ -561,6 +631,20 @@ def history(db: sqlite3.Connection, args: argparse.Namespace) -> str:
             f"{event['at']} | {event['kind']} | {previous} {event['note'] or ''}".rstrip()
         )
     if args.details:
+        for entry in db.execute(
+            "SELECT at,action,reason,origin FROM decisions WHERE job=? ORDER BY id",
+            (args.id,),
+        ):
+            lines.append(
+                f"{entry['at']} | {entry['origin']} | {entry['action']} | {entry['reason'] or 'unspecified'}"
+            )
+        for ev in db.execute(
+            "SELECT at,model,rules,change,queue,json_extract(technical,'$.score') score FROM evaluations WHERE job=? ORDER BY id",
+            (args.id,),
+        ):
+            lines.append(
+                f"{ev['at']} | {ev['model']} | {ev['rules']} | {ev['change']} | {ev['queue']} | fit {ev['score']}"
+            )
         lines.extend(
             [job.description or "", json.dumps(evidence, indent=2, ensure_ascii=False)]
         )
@@ -604,8 +688,13 @@ def main(argv: Sequence[str]) -> int:
     track.add_argument("--feedback", choices=storage.FEEDBACK)
     track.add_argument("--application", choices=storage.APPLICATION)
     track.add_argument("--note")
+    track.add_argument("--reason", choices=lifecycle.REASONS)
+    commands.add_parser(
+        "second-look", help="Inspect outstanding reconsideration evidence"
+    )
     log = commands.add_parser("history", help="Inspect stored jobs or one posting")
     log.add_argument("id", type=int, nargs="?")
+    log.add_argument("--feedback-summary", action="store_true")
     log.add_argument("--tracked", action="store_true")
     log.add_argument("--queue", choices=("priority", "review", "audit"))
     log.add_argument("--details", action="store_true")
@@ -627,7 +716,14 @@ def main(argv: Sequence[str]) -> int:
                 output, status = daily(db, companies, settings, args.rescore)
         else:
             with storage.database() as db:
-                if args.command == "registry" and args.coverage:
+                if args.command == "second-look":
+                    output = (
+                        "\n".join(
+                            lifecycle.second(db, registry.link(db, persist=False)[0])
+                        )
+                        or "No pending Second Look items."
+                    )
+                elif args.command == "registry" and args.coverage:
                     output = registry.coverage(db)
                 elif args.command == "registry":
                     output = "\n".join(
@@ -646,7 +742,12 @@ def main(argv: Sequence[str]) -> int:
                 else:
                     if args.command == "track":
                         storage.track(
-                            db, args.id, args.feedback, args.application, args.note
+                            db,
+                            args.id,
+                            args.feedback,
+                            args.application,
+                            args.note,
+                            reason=args.reason,
                         )
                         args.details = False
                     output = history(db, args)

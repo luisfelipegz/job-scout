@@ -2,9 +2,9 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import sqlite3
-import tomllib
 from collections import Counter
 from contextlib import closing
 from dataclasses import asdict
@@ -13,12 +13,12 @@ from pathlib import Path
 
 from job_scout import storage
 from job_scout.calibration.experiments import trial
+from job_scout.calibration.specialist import shadow as specialist
 from job_scout.daily import load_settings
 from job_scout.providers.common import date
 
 from .analysis import Row, metrics, sample, summary
 from .identity import identify, merge
-from .options import Access
 from .review import filtered, write_review
 from .sources import (
     ROOT,
@@ -80,7 +80,13 @@ def inputs(db: sqlite3.Connection, day: str) -> tuple[list[tuple[Listing, str]],
 
 
 def analyze(
-    db: sqlite3.Connection, live: sqlite3.Connection, plan: Row, day: str, shadow: bool
+    db: sqlite3.Connection,
+    live: sqlite3.Connection,
+    plan: Row,
+    day: str,
+    shadow: bool,
+    *,
+    legacy_review: bool = True,
 ) -> Row:
     settings = load_settings(
         argparse.Namespace(
@@ -89,12 +95,7 @@ def analyze(
             priority=None,
         )
     )
-    access_path = ROOT / "access.toml"
-    access = (
-        Access(**tomllib.loads(access_path.read_text()))
-        if access_path.exists()
-        else Access()
-    )
+    access = settings.access
     now = datetime.fromisoformat(day + "T23:59:59+00:00")
     old = []
     items: dict[int, Listing] = {}
@@ -106,6 +107,12 @@ def analyze(
         for state in live.execute("SELECT state FROM sheet_sync")
         for k in json.loads(state[0]).get("links", {})
     }
+    if live.execute(
+        "SELECT 1 FROM pragma_table_info('jobs') WHERE name='feedback'"
+    ).fetchone():
+        tracked.update(
+            r[0] for r in live.execute("SELECT id FROM jobs WHERE feedback!='unseen'")
+        )
     prior = {
         r[0]
         for r in db.execute(
@@ -146,6 +153,15 @@ def analyze(
                 row["confidence"],
             )
         )
+        if shadow:
+            fit = data["fit"]
+            unknown = fit.get("components", {}).get("experience", {}).get("unknown", [])
+            old[-1]["specialist_trial"] = specialist(
+                job.description or "",
+                settings.profile,
+                fit["score"],
+                any(g.startswith("critical:") for g in unknown),
+            )
     db.commit()
     for item, stamp in listings:
         key, suspects = identify(db, item, day, stamp)
@@ -162,6 +178,24 @@ def analyze(
     db.commit()
     new = []
     for key, item in items.items():
+        version = settings.signature + ("-shadow-D2" if shadow else "")
+        content = hashlib.sha256(
+            json.dumps(asdict(item), sort_keys=True, default=str).encode()
+        ).hexdigest()
+        version += ":" + content
+        cached = db.execute(
+            "SELECT result FROM reports WHERE job=? AND settings=? AND day<=? ORDER BY day DESC LIMIT 1",
+            (key, version, day),
+        ).fetchone()
+        if cached and (saved := json.loads(cached[0])).get("content") == content:
+            saved["first_observation"] = key not in prior
+            new.append(saved)
+            with db:
+                db.execute(
+                    "INSERT OR IGNORE INTO reports VALUES(?,?,?,?)",
+                    (day, key, version, json.dumps(saved)),
+                )
+            continue
         v = settings.assess(item.job)
         row = metrics(
             key,
@@ -173,6 +207,8 @@ def analyze(
             None,
             "unknown",
         )
+        row["content"] = content
+        row["model"] = v.fit.version
         row["reasons"] = v.reason
         row["first_observation"] = key not in prior
         row["release"] = item.release
@@ -182,22 +218,32 @@ def analyze(
             for variant in ("B", "C"):
                 other, why = trial(v, settings, variant)
                 row["shadow"][variant] = (other.fit.score, other.priority.value, why)
+            row["specialist_trial"] = specialist(
+                item.job.description or "",
+                settings.profile,
+                v.fit.score,
+                any(
+                    g.startswith("critical:")
+                    for g in v.fit.components["experience"].unknown
+                ),
+            )
         with db:
             db.execute(
-                "INSERT OR REPLACE INTO reports VALUES(?,?,?,?)",
+                "INSERT OR IGNORE INTO reports VALUES(?,?,?,?)",
                 (
                     day,
                     key,
-                    settings.signature + ("-shadow" if shadow else ""),
+                    version,
                     json.dumps(row),
                 ),
             )
         new.append(row)
     folder = ROOT / day
     folder.mkdir(mode=0o700, exist_ok=True)
-    ids = sample([r for r in new if r["first_observation"]])
-    if ids:
-        write_review(items, ids, folder)
+    if legacy_review:
+        ids = sample([r for r in new if r["first_observation"]])
+        if ids:
+            write_review(items, ids, folder)
     for source, h in health.items():
         h["errors"] = [
             tuple(r)
@@ -245,6 +291,15 @@ def analyze(
         "after": summary(old + new),
         "rows": old + new,
     }
+    if not legacy_review:
+        folder = folder / "lifecycle"
+        if folder.is_symlink():
+            raise ValueError("Refusing redirected report folder")
+        folder.mkdir(mode=0o700, exist_ok=True)
+        for name in ("report.json", "report.md"):
+            f = folder / name
+            if f.is_symlink() or (f.is_file() and f.stat().st_nlink > 1):
+                raise ValueError("Refusing redirected report")
     (folder / "report.json").write_text(
         json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False),
         encoding="utf8",
@@ -372,7 +427,7 @@ def main(argv: list[str]) -> int:
         live.execute("BEGIN")
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(SCHEMA)
-        result = analyze(db, live, plan, day, args.shadow)
-        print(ROOT / day / "report.md")
+        result = analyze(db, live, plan, day, args.shadow, legacy_review=False)
+        print(ROOT / day / "lifecycle" / "report.md")
         print(result["health"])
     return 0

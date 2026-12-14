@@ -134,7 +134,7 @@ def link(
     db: sqlite3.Connection, *, persist: bool = True
 ) -> tuple[dict[int, int], list[str]]:
     """Rebuild reversible evidence groups. Never combine distinct requisitions."""
-    rows = db.execute("""SELECT id,employer,source,board,canonical,
+    rows = db.execute("""SELECT id,employer,source,board,canonical,json_extract(posting,'$.title') title,json_extract(posting,'$.description') description,
         json_extract(posting,'$.requisition_id') req FROM jobs JOIN sources USING(source,board)
         ORDER BY id""").fetchall()
     parent = {r["id"]: r["id"] for r in rows}
@@ -148,8 +148,9 @@ def link(
             i = parent[i]
         return i
 
+    records = {r["id"]: r for r in rows}
     for field in ("req", "canonical"):
-        seen: dict[tuple[int, str], int] = {}
+        seen: dict[tuple[int, str, str], int] = {}
         for row in rows:
             value = row[field]
             if not value or value.lower() in {
@@ -172,9 +173,22 @@ def link(
             ):
                 continue
             key = row["id"]
-            other = seen.setdefault((row["employer"], value), key)
+            title = " ".join(row["title"].casefold().split())
+            other = seen.setdefault((row["employer"], value, title), key)
+            if other == key:
+                continue
+            if field == "req" and row["canonical"] != records[other]["canonical"]:
+                first, second = records[other]["description"], row["description"]
+                if first and second and first.split() != second.split():
+                    continue
             a, b = root(other), root(key)
-            if a == b or boards[a] & boards[b]:
+            if a == b:
+                continue
+            if boards[a] & boards[b] and not (
+                field == "req"
+                and row["description"]
+                and row["description"] == records[other]["description"]
+            ):
                 continue
             if (
                 requirements[a]
@@ -182,6 +196,8 @@ def link(
                 and requirements[a] != requirements[b]
             ):
                 continue
+            if a > b:
+                a, b = b, a
             parent[b] = a
             boards[a].update(boards[b])
             requirements[a] = requirements[a] or requirements[b]

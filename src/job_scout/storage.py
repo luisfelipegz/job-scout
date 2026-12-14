@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from job_scout import freshness
+from job_scout import freshness, lifecycle
 from job_scout.models import JobPosting
 from job_scout.views import Opportunity
 
@@ -38,6 +38,7 @@ CREATE INDEX job_events ON events(job,id);
 PRAGMA user_version = 1;
 """
     + freshness.SCHEMA
+    + lifecycle.SCHEMA
 )
 
 
@@ -88,9 +89,14 @@ def database(
         from job_scout.registry import SCHEMA as registry_schema
 
         db.executescript(
-            "BEGIN IMMEDIATE;" + registry_schema + freshness.SCHEMA + "COMMIT;"
+            "BEGIN IMMEDIATE;"
+            + registry_schema
+            + freshness.SCHEMA
+            + lifecycle.SCHEMA
+            + "COMMIT;"
         )
         with db:
+            lifecycle.baseline(db)
             missing_dates = db.execute("""SELECT id FROM jobs
               WHERE NOT EXISTS (SELECT 1 FROM publication WHERE job=jobs.id)""").fetchall()
             for (key,) in missing_dates:
@@ -133,6 +139,8 @@ def canonical(url: str) -> str:
 
 def fingerprint(job: JobPosting) -> str:
     fields = asdict(job)
+    if not job.employment_type:
+        fields.pop("employment_type")
     if not fields["requisition_id"]:
         fields.pop("requisition_id")
     fields.pop("updated_at")
@@ -228,6 +236,23 @@ def record(
                 "UPDATE jobs SET settings=?,assessment=?,queue=? WHERE id=?",
                 (settings, assessment, queue, key),
             )
+    if result:
+        changes = []
+        if old is not None:
+            if old["content_hash"] != digest:
+                changes.append("posting content")
+            if old["settings"] != settings:
+                changes.append("preferences, profile or rules")
+        lifecycle.record(
+            db,
+            key,
+            stamp,
+            settings,
+            digest,
+            assessment,
+            queue,
+            ", ".join(changes) or event,
+        )
     if not offline:
         freshness.observe(db, key, job, old["first_seen"] if old else stamp, stamp, run)
     if event != "unchanged":
@@ -259,7 +284,15 @@ def missing(db: sqlite3.Connection, run: int, source: str, board: str) -> int:
     return len(closed)
 
 
-FEEDBACK = ("unseen", "interested", "dismissed", "revisit")
+FEEDBACK = (
+    "unseen",
+    "interested",
+    "dismissed",
+    "revisit",
+    "skipped",
+    "not_qualified",
+    "not_interested",
+)
 APPLICATION = (
     "none",
     "applied",
@@ -280,7 +313,12 @@ def track(
     feedback: str | None,
     application: str | None,
     note: str | None,
+    *,
+    reason: str | None = None,
+    origin: str = "local",
 ) -> None:
+    if reason and (reason not in lifecycle.REASONS or feedback is None):
+        raise ValueError("A reason requires a valid feedback decision")
     if not db.execute("SELECT 1 FROM jobs WHERE id=?", (key,)).fetchone():
         raise ValueError("Unknown local posting ID.")
     if (
@@ -297,6 +335,10 @@ def track(
                   WHERE id=?""",
         (feedback, application, key),
     )
+    if feedback:
+        lifecycle.decide(db, key, now(), feedback, reason, note, origin)
+    if application == "applied":
+        lifecycle.decide(db, key, now(), "applied", None, note, origin)
     kind = " ".join(x for x in (feedback, application) if x) or "note"
     db.execute(
         "INSERT INTO events(job,at,kind,note) VALUES(?,?,?,?)", (key, now(), kind, note)

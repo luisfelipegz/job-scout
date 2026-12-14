@@ -346,6 +346,20 @@ def test_pilot_integration(
     assert first["after"] == second["after"]
     assert first["rows"][0]["queue"] == second["rows"][0]["queue"]
     assert second["rows"][0]["shadow"].keys() == {"B", "C"}
+    from unittest.mock import patch
+
+    from job_scout.daily import Settings
+
+    saved = (ROOT / day / "report.json").read_bytes()
+    with patch.object(
+        Settings, "assess", side_effect=AssertionError("unchanged pilot")
+    ):
+        replay = analyze(db, live, PLAN, day, True, legacy_review=False)
+    assert replay["rows"][0]["specialist_trial"] == list(
+        second["rows"][0]["specialist_trial"]
+    )
+    assert saved == (ROOT / day / "report.json").read_bytes()
+    assert not (ROOT / day / "lifecycle" / "review.csv").exists()
     assert worksheet.read_text() == "manual edits"
     assert db.execute("select count(*) from observations").fetchone()[0] == 1
     assert live.total_changes == 0

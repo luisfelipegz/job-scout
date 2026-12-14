@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 
 from job_scout.config import load_companies
+from job_scout.daily import Settings
 from job_scout.eligibility import Status
 from job_scout.filtering import Decision, evaluate
 from job_scout.models import JobPosting
@@ -18,7 +19,8 @@ from job_scout.profile import load_profile
 from job_scout.providers import PROVIDERS
 from job_scout.providers.common import failure
 from job_scout.ranking import Fit, order, score
-from job_scout.refinement import refine, refined_fit
+from job_scout.refinement import refined_fit
+from job_scout.screening import access_for
 from job_scout.technical import technical
 from job_scout.views import Opportunity, select
 
@@ -125,13 +127,19 @@ def main(argv: list[str] | None = None) -> int:
         from job_scout.sheets.cli import main as sheets
 
         return sheets(arguments[1:])
-    if arguments and arguments[0] in ("daily", "history", "track", "registry"):
+    if arguments and arguments[0] in (
+        "daily",
+        "history",
+        "track",
+        "registry",
+        "second-look",
+    ):
         from job_scout.daily import main as pilot
 
         return pilot(arguments)
     parser = argparse.ArgumentParser(
         description="List public job boards.",
-        epilog="Local commands: daily, history, track, registry, sheets, eval, expand. Use COMMAND --help for options.",
+        epilog="Local commands: daily, history, track, registry, sheets, eval, expand, second-look. Use COMMAND --help for options.",
     )
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument(
@@ -188,6 +196,13 @@ def main(argv: list[str] | None = None) -> int:
         profile = load_profile(args.profile) if args.profile else None
         if profile:
             search = profile.search(search or Search())
+        settings = (
+            Settings(
+                profile, search, policy, "interactive", access=access_for(args.profile)
+            )
+            if revised and search and profile
+            else None
+        )
     except ValueError as error:
         parser.error(str(error))
     opportunities: list[Opportunity] = []
@@ -213,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                 result = failure(f"Unexpected provider failure ({type(exc).__name__}).")
             for index, job in enumerate(result.jobs, 1):
                 decision = (
-                    evaluate(job, search, borderline=args.borderline)
+                    evaluate(job, search, borderline=args.borderline, actionable=True)
                     if search
                     else None
                 )
@@ -236,6 +251,13 @@ def main(argv: list[str] | None = None) -> int:
                         exclusions=decision.exclusions
                         + ("below minimum technical score",),
                     )
+                screened = (
+                    settings.screen(job, decision, fit)
+                    if settings and decision and fit
+                    else None
+                )
+                if screened:
+                    decision = screened.decision
                 if decision and decision.exclusions:
                     if not args.all and not args.view:
                         continue
@@ -246,8 +268,8 @@ def main(argv: list[str] | None = None) -> int:
                 if decision and fit:
                     if args.view and search and profile:
                         opportunities.append(
-                            refine(job, decision, fit, profile, search, policy)
-                            if revised
+                            screened
+                            if screened
                             else Opportunity(
                                 job,
                                 decision,

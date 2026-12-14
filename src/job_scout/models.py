@@ -20,6 +20,7 @@ class JobPosting:
     published_at: datetime | None = None
     updated_at: datetime | None = None
     requisition_id: str | None = None
+    employment_type: str | None = None
 
 
 @dataclass(frozen=True)

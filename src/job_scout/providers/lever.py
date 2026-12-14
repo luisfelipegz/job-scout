@@ -41,6 +41,7 @@ def _normalize(row: object, company: Company) -> JobPosting | None:
     parts.append(text(row.get("additionalPlain")) or description(row.get("additional")))
     return JobPosting(
         source="lever",
+        employment_type=text(categories.get("commitment")),
         board_id=company.board_id,
         job_id=key,
         company=company.name,

@@ -10,7 +10,7 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from job_scout import daily, freshness, registry, storage
+from job_scout import daily, freshness, lifecycle, registry, storage
 from job_scout.models import JobPosting
 from job_scout.sheets.google import Data
 from job_scout.sheets.workbook import (
@@ -192,7 +192,7 @@ def build(
     blocked = {
         groups[k]
         for k, r in jobs.items()
-        if r["application"] != "none" or r["feedback"] == "dismissed"
+        if r["application"] != "none" or r["feedback"] in lifecycle.PAUSED
     }
     policy = freshness.load()
     ranked = daily.listings(
@@ -242,6 +242,10 @@ def build(
         status = (
             "Applied"
             if stage != "none"
+            else "Dismissed"
+            if feedback in lifecycle.REJECTED
+            else "Revisit"
+            if feedback == "skipped"
             else next(a for a, b in STATUS.items() if b == feedback)
         )
         if previous:
@@ -254,6 +258,7 @@ def build(
             if manual != previous["status"] and not (manual == "Applied" and explicit):
                 if (
                     manual not in STATUS
+                    or feedback in ("skipped", "not_qualified", "not_interested")
                     or stage != "none"
                     or explicit
                     or (previous["status"] != status and manual != status)

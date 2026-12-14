@@ -106,12 +106,13 @@ All statuses are preliminary screening signals.
 
 ## Checkpoints 4 and 5 · interpretation
 
-The dated private directory contains report.md, report.json and, when
-available, a blinded review.md and blank review.csv. New means distinct
+New reports go to the dated private directory under `lifecycle/report.md`
+and `lifecycle/report.json`. Normal runs leave earlier reports and review
+worksheets untouched and generate no new grading tasks. New means distinct
 from the production snapshot. First-observation counts additionally exclude
 earlier pilot days. Replay uses current local records and preferences with
 the selected day's cached source data. Keep the same inputs for comparisons.
-The deterministic review uses seed 713 across eight overlapping tags and
+The historical deterministic review used seed 713 across eight overlapping tags and
 three score bands, under 50, 50–79.99, and at least 80. Existing worksheets
 are preserved. The historical calibration dataset is separate.
 
@@ -126,7 +127,10 @@ no detected contracting or excessive leadership requirement. It can still
 require manual verification. Strong means at least 80 technical points.
 Diversification discounts repeated primary tags by three priority points
 each up to twelve, applying the full discount below 70 fit. There are no
-category quotas. The optional shadow path records B and C separately.
+category quotas. The optional shadow path records B and C separately. The experimental `specialist_trial` field
+records a single 20% discount for an explicit unverified specialty when
+fit-v3 has no critical gap. This phrase-based experiment can miss synonyms
+and multiline requirements. It never changes recommendations.
 No component invokes Sheets, changes daily queues or submits applications.
 
 ### Pilot validation · 14 December 2026 UTC
