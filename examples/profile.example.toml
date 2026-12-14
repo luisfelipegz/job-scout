@@ -1,0 +1,33 @@
+# Fictional computational scientist. Copy to private/profile.toml.
+[skills]
+python = "advanced"
+sql = "working"
+pytorch = "working"
+"c++" = "working"
+statistics = "advanced"
+numpy = "advanced"
+
+[background]
+research = ["statistical simulation", "optimization", "computational research"]
+computing = ["scientific computing", "numerical methods", "parallel computing"]
+professional = ["data analysis", "experimentation"]
+projects = ["model evaluation", "forecasting", "machine learning"]
+qualifications = ["phd", "publications"]
+
+[preferences]
+categories = ["quantitative_research", "machine_learning", "data_science", "research_engineering"]
+responsibilities = ["simulation", "develop models", "evaluate models", "research", "optimization"]
+
+[weights]
+skills = 40
+role = 25
+experience = 20
+qualifications = 15
+
+[ranking]
+minimum_score = 0
+
+# Optional eligibility settings, never part of the technical score.
+# [eligibility]
+# experience_years = 4
+# seniority = ["mid", "senior"]

@@ -1,0 +1,15 @@
+# Optional soft priorities for a US-focused early-career search.
+[priority]
+international = 0.10
+unclear_location = 0.40
+excessive = 0.15
+unclear_seniority = 0.70
+unknown_authorization = 0.85
+ineligible = 0.0
+relevant_score = 45
+minimum_priority = 25
+industry_threshold = 3
+leadership_threshold = 1
+# research_years = 4  # only set with verified qualifying years
+advanced_threshold = 6
+strong_score = 70

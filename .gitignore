@@ -58,3 +58,7 @@ resumes/
 .vscode/
 .idea/
 .DS_Store
+
+# Only these fictional evaluation fixtures may be tracked
+!examples/relevance_labels.example.csv
+!evaluation/synthetic-v1.csv

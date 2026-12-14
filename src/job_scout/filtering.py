@@ -64,14 +64,64 @@ class Decision:
     notes: tuple[str, ...]
 
 
-def evaluate(job: JobPosting, search: Search) -> Decision:
+_BORDERLINE = (
+    "scientific computing",
+    "statistical simulation",
+    "monte carlo",
+    "model evaluation",
+    "model validation",
+    "model scoring",
+    "optimization",
+    "computational research",
+    "numerical simulation",
+    "numerical methods",
+    "simulation systems",
+    "simulation platform",
+    "statistical modeling",
+    "simulation data",
+    "simulation software",
+    "simulation engineer",
+)
+
+
+def evaluate(job: JobPosting, search: Search, *, borderline: bool = False) -> Decision:
     categories = classify(job, search)
     eligibility = assess(job, search.constraints)
     excluded = []
     notes = []
     if search.categories and not set(search.categories).intersection(categories):
-        # Unclassified technical roles with no body can be missing decisive evidence.
+        candidate = match(job.title, _BORDERLINE) or match(
+            job.description or "", _BORDERLINE
+        )
         if (
+            candidate == "optimization"
+            and not match(
+                job.title,
+                (
+                    "engineer",
+                    "scientist",
+                    "analyst",
+                    "researcher",
+                    "developer",
+                    "optimization specialist",
+                ),
+            )
+            and not match(
+                job.description or "",
+                (
+                    "mathematical optimization",
+                    "optimization algorithms",
+                    "optimization models",
+                    "numerical optimization",
+                    "convex optimization",
+                ),
+            )
+        ):
+            candidate = None
+        if borderline and not categories and candidate:
+            notes.append(f"borderline review: {candidate}")
+        # Unclassified technical roles with no body can be missing decisive evidence.
+        elif (
             not job.description
             and not categories
             and match(

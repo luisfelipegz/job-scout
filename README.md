@@ -1,6 +1,6 @@
 # Job Scout
 
-Job Scout lists public openings from Greenhouse, Lever and Ashby boards in the terminal. It converts job descriptions to plain text and reports incomplete feeds. Version 0.3.0 adds optional rule-based classification, filtering and eligibility review. Results stay in provider order.
+Job Scout lists public openings from Greenhouse, Lever and Ashby boards in the terminal. It converts job descriptions to plain text and reports incomplete feeds. Version 0.4.0 supports optional explainable technical-fit ranking and offline evaluation. Without a profile, jobs stay in provider order.
 
 ## Local setup
 
@@ -113,6 +113,86 @@ All fields in `[eligibility]` are optional. Omit a field to disable its check. E
 - **UNKNOWN** means evidence is insufficient or contradictory, or no checks ran. Matching jobs stay visible as REVIEW unless `search.exclude_unknown = true`.
 
 The terminal labels title and location heuristics separately from posting statements. Classifications never change eligibility. Relevance filters can independently exclude a job of any status. Retrieved counts valid normalized postings. Retained includes review cases. Filtered out counts excluded records once, even if several rules matched. The review count includes only retained unknowns. These decisions do not affect retrieval exit codes.
+
+## Rank by technical fit
+
+Start from the [fictional profile](examples/profile.example.toml). Keep your actual profile in the ignored private directory. Edit the copy before interpreting results.
+
+```sh
+mkdir -p private
+cp -n examples/profile.example.toml private/profile.toml
+python -m job_scout --config private/config.toml --search private/search.toml \
+  --profile private/profile.toml --details
+```
+
+The profile stays local. Only board requests go to providers. Explanations can reveal skills, gaps and preferences, so avoid publishing terminal output.
+
+| Profile setting | How to configure it |
+| --- | --- |
+| skills | One TOML key per skill with proficiency basic, working, advanced or expert. Quote keys containing punctuation such as "c++" |
+| background | Use short posting phrases under research, computing, professional and projects. Their union represents experience. Add academic and technical credentials under qualifications |
+| preferences | Target categories and preferred responsibilities. These affect technical fit. Search settings control inclusion |
+| weights | Defaults are skills 40, role 25, experience 20 and qualifications 15. Each value must be 0–100 with at least one positive weight. Omitted weights retain their defaults |
+| ranking.minimum_score | Optional cutoff from 0 to 100, default 0. Unscored postings stay available for review |
+| eligibility | Optional experience_years and seniority apply only to eligibility. Search-file years and nonempty level lists override profile values |
+
+**Reading the output.** The CLI combines boards and orders each eligibility group by descending technical fit, then provider, board and posting ID. Eligible jobs come first, then unknowns for review. Unscored jobs come last within their group. Use `--all` to append excluded jobs. A missing sponsorship statement never lowers the technical score.
+
+- `--profile` enables scoring. Without `--search`, there are no category filters. Profile eligibility settings still apply.
+- `--details` adds the scorer version, component scores, contributions, matches, potential gaps and unverified evidence.
+- `--borderline` with search categories admits unclassified roles with relevant signals such as statistical simulation, model evaluation or computational research. It does not override keyword exclusions, hard eligibility failures or score thresholds. Omit the flag for strict Phase III category filtering.
+
+### How fit-v1 works
+
+Each component measures the percentage of distinct assessable posting criteria that match the profile. Matching uses the [versioned vocabulary](src/job_scout/ranking.py) and profile phrases. Repeated mentions earn no extra credit. Explicit proficiency wording can identify a skill gap. Role fit combines categories and responsibility phrases. Preferred credentials count in the qualification component. Required credentials are marked for separate verification. Technical skills are labeled required, preferred or mentioned from nearby wording and count once regardless of emphasis.
+
+An absent profile section or missing posting evidence leaves that component unknown. A recognized criterion absent from a populated section is a potential gap in the documented profile. It does not establish that the person lacks the skill. Only components with evidence contribute to the weighted mean. Coverage is the fraction of configured weight assessed. A lone unqualified keyword is insufficient. If no weighted evidence remains, the result is unscored.
+
+A technical score is a relevance heuristic, never an interview or offer probability. A title-only category match can still earn a high score at low coverage. Check the breakdown, especially for sparse ads, alternate degrees, company boilerplate, negation and unfamiliar terminology.
+
+### Phase IV-D priority and review queues
+
+```bash
+python -m job_scout --config private/config.toml --profile private/profile.toml \
+  --search private/search.toml --borderline --view priority --details
+```
+
+Use `--view review` for the separate worth-reviewing queue. Both queues use fit-v3. Use `--view audit --v3` to inspect all decisions, or `--view technical --v3` for technical ordering independent of practical constraints. Each invocation retrieves boards again.
+
+Priority requires positive US and career-stage evidence, minimum application priority, at least 65% technical component coverage and at least 70 technical points by default. Set `strong_score` in the optional priority policy to override 70. Unresolved stage, location or borderline evidence goes to review if technically relevant. Hard search exclusions, negative practical signals, critical gaps and below-threshold jobs remain visible in audit. An employer's sponsorship policy alone cannot verify individual authorization. Unknown sponsorship can appear in either queue.
+
+Fit-v3 starts with fit-v2 and the same profile weights. Specific unverified expertise tied to a requirement or core task discounts technical contributions once by a factor of 0.60 and application priority by another factor of 0.25. These heuristic factors are independent of the number of aliases matched. Inspect the quoted evidence in audit. A gap means the profile did not establish the qualification. Title alone is insufficient. English-language rules can miss or misinterpret exceptions, alternatives and specialized terminology.
+
+### Phase IV-B views
+
+The four views below default to fit-v2. Without a view the original fit-v1 path is unchanged.
+
+```bash
+python -m job_scout --config private/config.toml --search private/search.toml \
+  --profile private/profile.toml --borderline --view application --details
+```
+
+| View | Contents |
+| --- | --- |
+| technical | Every posting by technical fit, including filtered rows. Ties use coverage, evidence count and ID. |
+| application | Retained jobs above both cutoffs, by application priority |
+| unsuitable | Technically relevant rows outside the shortlist, with search and suitability explanations |
+| audit | All valid postings in retrieval order, including unscored and rejected rows |
+
+Use `--priority examples/priority.example.toml` to specify the defaults explicitly. Copy the example to an ignored file under `private/` for overrides. The policy models an early-career US search. Set `research_years` only if verified. The professional, advanced responsibility and leadership thresholds are soft preferences, independent of hard search constraints. A title alone can trigger review. Explicit doctoral pathways can support a positive assessment. Numeric requirements with unclear experience type stay open for review.
+
+Application priority multiplies fit by geographic, seniority and work-authorization factors. By default US locations receive 1, known international locations 0.10 and uncertain locations 0.40. Remote work needs explicit US location evidence. Geography uses a limited English-language location vocabulary. Excessive responsibility receives 0.15 and ambiguous experience 0.70. Unknown work authorization receives 0.85 and remains reviewable. Explicit ineligibility blocks the shortlist. The default cutoffs are 45 technical and 25 application points. Review the individual signals before applying. Existing search filters still govern the application view, including any explicit title exclusions. Search eligibility can include additional hard constraints beyond the separate authorization signal.
+
+All views operate on the current retrieval. To retain a private audit snapshot, redirect the audit view to a file under `private/`. No database or scheduled job is required.
+
+### Evaluate ranking offline
+
+```sh
+python -m job_scout.evaluation --profile examples/profile.example.toml \
+  --search examples/search.example.toml --labels evaluation/synthetic-v1.csv
+```
+
+The supplied examples are synthetic regression fixtures. See the [evaluation guide](docs/EVALUATION.md) for Precision@10, nDCG@10, baseline comparisons, error analysis and the private human-label workflow using `private/relevance_labels.csv`.
 
 ## Offline verification
 

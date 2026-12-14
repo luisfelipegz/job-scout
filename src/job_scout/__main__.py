@@ -3,6 +3,7 @@
 import argparse
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -10,9 +11,16 @@ import httpx
 from job_scout.config import load_companies
 from job_scout.eligibility import Status
 from job_scout.filtering import Decision, evaluate
-from job_scout.preferences import load_search
+from job_scout.models import JobPosting
+from job_scout.preferences import Search, load_search
+from job_scout.priority import Policy, load_policy, prioritize
+from job_scout.profile import load_profile
 from job_scout.providers import PROVIDERS
 from job_scout.providers.common import failure
+from job_scout.ranking import Fit, order, score
+from job_scout.refinement import refine, refined_fit
+from job_scout.technical import technical
+from job_scout.views import Opportunity, select
 
 
 def explain(decision: Decision) -> None:
@@ -37,6 +45,72 @@ def explain(decision: Decision) -> None:
         print(f"   {note}")
 
 
+def show_ranked(
+    rows: list[tuple[JobPosting, Decision, Fit]],
+    details: bool,
+    opportunities: list[Opportunity] | None = None,
+) -> None:
+    """Group eligible, manual review and audit-only results across boards."""
+
+    def key(row: tuple[JobPosting, Decision, Fit]) -> tuple[int, float, str, str, str]:
+        job, decision, fit = row
+        group = (
+            2
+            if decision.exclusions
+            else int(decision.eligibility.status == Status.UNKNOWN)
+        )
+        return (group, *order(job, fit))
+
+    display = (
+        sorted(rows, key=key)
+        if opportunities is None
+        else [(r.job, r.decision, r.fit) for r in opportunities]
+    )
+    for i, (job, decision, fit) in enumerate(display, 1):
+        print(
+            f"{i}. {job.company} | {job.title} | {job.location or 'Unknown location'}"
+        )
+        print(f"   {job.url}")
+        print(f"   {fit.summary()}")
+        if opportunities is not None:
+            priority = opportunities[i - 1].priority
+            print(
+                f"   Application priority: {priority.value if priority.value is not None else 'unscored'} | authorization: {priority.authorization.status}"
+            )
+            for name, signal in (
+                ("Geography", priority.geo),
+                ("Seniority", priority.level),
+            ):
+                print(
+                    f"   {name}: {signal.state} (x{signal.factor:g}) — {signal.reason}"
+                )
+            row = opportunities[i - 1]
+            if row.queue:
+                print(f"   {row.queue} — {row.reason}")
+                for check in priority.authorization.checks:
+                    print(f"   {check.rule}: {check.reason}")
+            print("   Search filters:")
+        explain(decision)
+        if details:
+            print(f"   Scorer: {fit.version}")
+            for name, component in fit.components.items():
+                value = (
+                    "unknown"
+                    if component.score is None
+                    else f"{component.score:.1f}/100"
+                )
+                print(
+                    f"   {name}: {value} (+{fit.contributions.get(name, 0):.2f} points)"
+                )
+                for label, items in (
+                    ("match", component.matches),
+                    ("potential gap", component.gaps),
+                    ("unverified", component.unknown),
+                ):
+                    if items:
+                        print(f"     {label}: {', '.join(items)}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="List public job boards.")
     parser.add_argument("--config", required=True, type=Path)
@@ -46,12 +120,62 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--all", action="store_true", help="Also show excluded jobs and their reasons"
     )
+    parser.add_argument(
+        "--profile", type=Path, help="Rank using a candidate TOML profile"
+    )
+    parser.add_argument("--details", action="store_true", help="Show score breakdown")
+    parser.add_argument(
+        "--borderline", action="store_true", help="Review unclassified technical roles"
+    )
+    parser.add_argument(
+        "--view",
+        choices=(
+            "technical",
+            "application",
+            "unsuitable",
+            "audit",
+            "priority",
+            "review",
+        ),
+        help="Priority and review use fit-v3",
+    )
+    parser.add_argument(
+        "--priority", type=Path, help="Optional application policy TOML"
+    )
+    parser.add_argument(
+        "--v3", action="store_true", help="Use fit-v3 for technical or audit view"
+    )
+    args = parser.parse_args(argv)
+    if args.v3 and args.view not in ("technical", "audit", "priority", "review"):
+        parser.error("--v3 requires technical, audit, priority or review view")
+    revised = args.v3 or args.view in ("priority", "review")
+    if args.view and not args.profile:
+        parser.error("--view requires --profile")
+    if args.priority and not args.view:
+        parser.error("--priority requires --view")
+    if args.all and args.view in ("application", "unsuitable", "priority", "review"):
+        parser.error("Use --view audit to inspect all postings")
+    if args.details and not args.profile:
+        parser.error("--details requires --profile")
+    if args.borderline and not args.search:
+        parser.error("--borderline requires --search with target categories")
     try:
-        args = parser.parse_args(argv)
+        policy = load_policy(args.priority) if args.priority else Policy()
         companies = load_companies(args.config)
         search = load_search(args.search) if args.search else None
+        if args.borderline and (not search or not search.categories):
+            parser.error("--borderline requires target categories")
+        profile = load_profile(args.profile) if args.profile else None
+        if profile:
+            search = profile.search(search or Search())
     except ValueError as error:
         parser.error(str(error))
+    opportunities: list[Opportunity] = []
+    ranked: list[tuple[JobPosting, Decision, Fit]] = []
+    if profile:
+        print(
+            "Technical fit is a relevance heuristic. Coverage is the share of assessed weight."
+        )
     incomplete = total = retained = review = 0
     if search:
         print(
@@ -68,14 +192,54 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:  # noqa: BLE001 - isolate each external adapter
                 result = failure(f"Unexpected provider failure ({type(exc).__name__}).")
             for index, job in enumerate(result.jobs, 1):
-                decision = evaluate(job, search) if search else None
+                decision = (
+                    evaluate(job, search, borderline=args.borderline)
+                    if search
+                    else None
+                )
+                fit = (
+                    score(job, decision.categories, profile)
+                    if decision and profile and not args.view
+                    else None
+                )
+                if args.view and profile and search:
+                    fit = (refined_fit if revised else technical)(job, profile, search)
+                if (
+                    decision
+                    and profile
+                    and fit
+                    and fit.score is not None
+                    and fit.score < profile.minimum_score
+                ):
+                    decision = replace(
+                        decision,
+                        exclusions=decision.exclusions
+                        + ("below minimum technical score",),
+                    )
                 if decision and decision.exclusions:
-                    if not args.all:
+                    if not args.all and not args.view:
                         continue
                 else:
                     retained += 1
                     if decision and decision.eligibility.status == Status.UNKNOWN:
                         review += 1
+                if decision and fit:
+                    if args.view and search and profile:
+                        opportunities.append(
+                            refine(job, decision, fit, profile, search, policy)
+                            if revised
+                            else Opportunity(
+                                job,
+                                decision,
+                                fit,
+                                prioritize(
+                                    job, fit, profile, search.constraints, policy
+                                ),
+                            )
+                        )
+                    else:
+                        ranked.append((job, decision, fit))
+                    continue
                 print(f"{index}. {job.title} | {job.location or 'Unknown location'}")
                 print(f"   {job.url}")
                 if decision:
@@ -87,6 +251,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             total += len(result.jobs)
             incomplete += result.status != "complete"
+    selected = select(opportunities, args.view, policy) if args.view else None
+    show_ranked(ranked, args.details, selected)
+    if selected is not None:
+        print(f"View {args.view} | shown {len(selected)} of {total}")
     print(f"Boards {len(companies)} | incomplete {incomplete} | postings {total}")
     if search:
         print(

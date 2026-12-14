@@ -87,7 +87,7 @@ Apply the minimum score to scored results only. Within each eligibility group, s
 
 ### Ranking evaluation
 
-Start with approximately 40 synthetic postings across the four categories, including irrelevant roles, ambiguous titles, sparse descriptions and conflicting constraints. Use fictional profiles. Assign human relevance labels from 0 (irrelevant) through 3 (strong match) independently of eligibility. Label each hard constraint separately and document borderline judgments.
+Use 40 synthetic postings for reproducible regression checks. Keep synthetic grades distinct from human judgments. For subsequent private evaluation, sample real postings across the four categories, including irrelevant roles, ambiguous titles, sparse descriptions and conflicting constraints. Use fictional profiles. Assign human relevance labels from 0 (irrelevant) through 3 (strong match) independently of eligibility. Label each hard constraint separately and document borderline judgments.
 
 Version the rubric, examples, profile, development and held-out splits, and baseline results. Keep near-duplicates in one split. Tune on development examples only. Evaluate technical ordering before eligibility filtering, placing unscored examples last for measurement.
 

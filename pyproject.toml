@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "job-scout"
-version = "0.3.0"
+version = "0.4.0"
 description = "Retrieve public job postings from Greenhouse, Lever and Ashby"
 requires-python = ">=3.12"
 dependencies = ["httpx>=0.28,<1"]

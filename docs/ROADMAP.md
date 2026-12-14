@@ -1,6 +1,6 @@
 # Job Scout roadmap
 
-**Status** — Phase 3 implemented locally, pending review. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
+**Status** — Phase 4 implemented locally, pending review. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
 
 Each phase builds on the preceding one. Phase 5 completes the local MVP. Sheets and scheduled runs remain optional. Before closing a phase, update usage documentation, add automated tests for new behavior, run the relevant suite and record limitations. Keep default tests offline and free of credentials.
 
@@ -49,10 +49,26 @@ Covers FR-007, FR-008 and FR-017.
 
 Covers FR-009, FR-010, FR-017 and FR-018.
 
-- [ ] Implement configurable deterministic scoring, evidence coverage, thresholds, explanations and stable tie-breaking.
-- [ ] Label about 40 synthetic postings against fictional profiles. Version the rubric and freeze development and held-out splits before tuning.
-- [ ] Record baseline Precision@10, nDCG@10, unscored counts, eligibility confusion matrix and unknown-case false exclusions.
-- [ ] Test sparse evidence and verify that changing only a hard constraint leaves technical scores unchanged.
+- [x] Implement configurable deterministic scoring, evidence coverage, thresholds, explanations and stable tie-breaking.
+- [x] Provide 40 synthetic cases with illustrative grades for a fictional profile. Version the rubric and freeze development and held-out splits before tuning.
+- [x] Record baseline Precision@10, nDCG@10, unscored counts, eligibility confusion matrix and unknown-case false exclusions.
+- [x] Test sparse evidence and verify that changing only a hard constraint leaves technical scores unchanged.
+
+See the [evaluation guide](EVALUATION.md) for the synthetic benchmark and the separate private labeling workflow. The first human sample is now a development diagnostic.
+
+### Phase IV-B — Technical evidence and application priority
+
+- [x] Preserve fit-v1 and compare evidence-aware fit-v2 with both baselines.
+- [x] Separate geography, seniority and work authorization from the technical ranking.
+- [x] Provide technical, application, unsuitable and full audit views.
+- [x] Report available suitability judgments separately, preserving missing labels.
+### Phase IV-C and IV-D — Blinded AI review and application queues
+
+- [x] Keep AI-generated judgments separate from the human technical sample.
+- [x] Add evidence-based specialization checks and separate priority and review queues in fit-v3.
+- [x] Replay both inspected samples as development diagnostics.
+
+Proposed Phase 5 pilot: run locally once daily for seven days. Store private posting IDs and change history, preserve decisions and handle incomplete boards without false closures. Review new priority jobs and a small selection of unresolved cases. Track duplicates, retrieval failures, useful leads and review time. Defer external integrations and automated applications.
 
 **Exit check** — A documented offline run reproduces the same scores, ordering and metrics. Review the largest ranking errors and record the baseline's limitations.
 

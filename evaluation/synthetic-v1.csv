@@ -1,0 +1,41 @@
+id,split,title,description,label,eligibility,origin
+s01,dev,Quantitative Researcher,Backtest forecasting models in Python. Required: statistics and SQL. PhD preferred.,3,UNKNOWN,synthetic
+s02,dev,ML Engineer,Deploy deep learning models using PyTorch and Kubernetes. Own model evaluation. We offer visa sponsorship.,2,ELIGIBLE,synthetic
+s03,dev,Account Executive,Sell analytics software to large enterprises. Python is a plus. Visa sponsorship is not available.,0,INELIGIBLE,synthetic
+s04,dev,Data Scientist,Design experiments in Python and SQL. Own experimentation and data analysis. Publications preferred. We offer visa sponsorship. We cannot sponsor visas.,3,UNKNOWN,synthetic
+s05,dev,GPU Runtime Developer,Write GPU kernels using CUDA and C++. Optimize memory access.,1,UNKNOWN,synthetic
+s06,dev,Scientific Computing Engineer,Research numerical methods. Implement statistical simulation in C++ and Python. We offer visa sponsorship.,3,ELIGIBLE,synthetic
+s07,dev,Payroll Coordinator,Process payroll and manage employee records. Visa sponsorship is not available.,0,INELIGIBLE,synthetic
+s08,dev,Platform Developer,Build data pipelines in Java and Spark. Maintain SQL reporting. We offer visa sponsorship. We cannot sponsor visas.,1,UNKNOWN,synthetic
+s09,dev,Risk Analyst,Run Monte Carlo simulation and forecasting in R and Python.,2,UNKNOWN,synthetic
+s10,dev,Product Manager,Plan a machine learning product launch. Partner with data science teams. We offer visa sponsorship.,0,ELIGIBLE,synthetic
+s11,dev,Research Engineer,Implement computational research tools using Rust and Python. Preferred: master's degree. Visa sponsorship is not available.,2,INELIGIBLE,synthetic
+s12,dev,AI Engineer,Configure chatbots in JavaScript using vendor APIs. We offer visa sponsorship. We cannot sponsor visas.,1,UNKNOWN,synthetic
+s13,dev,Data Entry Assistant,Copy customer invoices into spreadsheets.,0,UNKNOWN,synthetic
+s14,dev,Optimization Specialist,Develop optimization solvers using Julia and C++. We offer visa sponsorship.,2,ELIGIBLE,synthetic
+s15,dev,Machine Learning Scientist,Train neural networks in PyTorch. Develop models in Python. PhD preferred. Visa sponsorship is not available.,3,INELIGIBLE,synthetic
+s16,dev,Research Assistant,Schedule clinical studies and perform basic data analysis. We offer visa sponsorship. We cannot sponsor visas.,1,UNKNOWN,synthetic
+s17,dev,Community Manager,Organize Python user group events.,0,UNKNOWN,synthetic
+s18,dev,Quantitative Analyst,Develop trading strategies using statistics and MATLAB. We offer visa sponsorship.,2,ELIGIBLE,synthetic
+s19,dev,Software Engineer,Maintain a distributed reporting service with SQL and Go. Visa sponsorship is not available.,1,INELIGIBLE,synthetic
+s20,dev,Research Scientist,,1,UNKNOWN,synthetic
+s21,test,Sales Engineer,Demonstrate simulation products to clients. Python preferred.,0,UNKNOWN,synthetic
+s22,test,"Research Engineer, Computational Physics",Develop numerical methods for parallel computing in C++ and Python. Publications preferred. We offer visa sponsorship.,3,ELIGIBLE,synthetic
+s23,test,"Data Scientist, Growth",Design A/B tests and experimentation using SQL and R. Visa sponsorship is not available.,2,INELIGIBLE,synthetic
+s24,test,DevOps Engineer,"Automate cloud deployments using Python, Terraform and Kubernetes. We offer visa sponsorship. We cannot sponsor visas.",1,UNKNOWN,synthetic
+s25,test,Quant Researcher,Research statistical models and optimize forecasting with Python and statistics. PhD preferred.,3,UNKNOWN,synthetic
+s26,test,Simulation Systems Analyst,Validate statistical simulation and model evaluation with MATLAB. We offer visa sponsorship.,2,ELIGIBLE,synthetic
+s27,test,Office Administrator,Book meetings and order equipment. Visa sponsorship is not available.,0,INELIGIBLE,synthetic
+s28,test,Computer Vision Engineer,Train computer vision models using PyTorch and CUDA. C++ required. We offer visa sponsorship. We cannot sponsor visas.,2,UNKNOWN,synthetic
+s29,test,Machine Learning Manager,Manage hiring and budgets for an AI team. Python experience preferred.,1,UNKNOWN,synthetic
+s30,test,Data Science Recruiter,Source scientists with SQL and Python skills. We offer visa sponsorship.,0,ELIGIBLE,synthetic
+s31,test,Decision Scientist,Develop models for forecasting. Apply statistics and data analysis using Python and SQL. Visa sponsorship is not available.,3,INELIGIBLE,synthetic
+s32,test,Reporting Analyst,Create monthly dashboards with Excel and SQL. We offer visa sponsorship. We cannot sponsor visas.,1,UNKNOWN,synthetic
+s33,test,Research Software Developer,Conduct computational research. Build scientific computing tools with NumPy and Python.,3,UNKNOWN,synthetic
+s34,test,Benefits Specialist,Administer insurance plans and claims. We offer visa sponsorship.,0,ELIGIBLE,synthetic
+s35,test,"Scientist, Chemistry",Run wet lab assays and record observations. Visa sponsorship is not available.,1,INELIGIBLE,synthetic
+s36,test,"ML Engineer, Evaluation","Evaluate models for accuracy using Python, model evaluation and TensorFlow. We offer visa sponsorship. We cannot sponsor visas.",2,UNKNOWN,synthetic
+s37,test,Customer Success Associate,Onboard customers and resolve tickets.,0,UNKNOWN,synthetic
+s38,test,Quantitative Strategist,Build portfolio optimization tools in C++ and Java. Master's degree preferred. We offer visa sponsorship.,2,ELIGIBLE,synthetic
+s39,test,Data Scientist,,1,UNKNOWN,synthetic
+s40,test,Performance Engineer,"Improve high performance computing workloads using MPI, C++ and parallel computing. We offer visa sponsorship. We cannot sponsor visas.",2,UNKNOWN,synthetic

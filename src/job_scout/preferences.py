@@ -48,7 +48,7 @@ class Search:
     constraints: Constraints = Constraints()
 
 
-def _table(
+def read_table(
     data: dict[str, object], name: str, allowed: tuple[str, ...]
 ) -> dict[str, object]:
     table = data.get(name, {})
@@ -57,7 +57,7 @@ def _table(
     return table
 
 
-def _terms(
+def terms(
     table: dict[str, object], name: str, allowed: tuple[str, ...] = ()
 ) -> tuple[str, ...]:
     values = table.get(name, [])
@@ -79,7 +79,7 @@ def load_search(path: Path) -> Search:
         raise ConfigError("Cannot read search TOML.") from None
     if not data or data.keys() - {"search", "eligibility", "synonyms"}:
         raise ConfigError("Expected search, eligibility or synonyms tables.")
-    rules = _table(
+    rules = read_table(
         data,
         "search",
         (
@@ -91,8 +91,8 @@ def load_search(path: Path) -> Search:
             "exclude_unknown",
         ),
     )
-    options = _table(data, "eligibility", tuple(Constraints.__dataclass_fields__))
-    synonyms = _table(data, "synonyms", CATEGORIES)
+    options = read_table(data, "eligibility", tuple(Constraints.__dataclass_fields__))
+    synonyms = read_table(data, "synonyms", CATEGORIES)
     years = options.get("experience_years")
     if years is not None and (type(years) is not int or years < 0):
         raise ConfigError("Invalid experience_years.")
@@ -108,20 +108,20 @@ def load_search(path: Path) -> Search:
     ):
         raise ConfigError("Expected boolean eligibility and exclusion flags.")
     return Search(
-        categories=_terms(rules, "categories", CATEGORIES),
-        include=_terms(rules, "include"),
-        exclude=_terms(rules, "exclude"),
-        exclude_titles=_terms(rules, "exclude_titles"),
+        categories=terms(rules, "categories", CATEGORIES),
+        include=terms(rules, "include"),
+        exclude=terms(rules, "exclude"),
+        exclude_titles=terms(rules, "exclude_titles"),
         exclude_student_only=students,
         exclude_unknown=skip,
-        synonyms={key: _terms(synonyms, key) for key in synonyms},
+        synonyms={key: terms(synonyms, key) for key in synonyms},
         constraints=Constraints(
             needs_sponsorship=needs,
             has_work_authorization=auth,
             experience_years=years,
-            seniority=_terms(options, "seniority", LEVELS),
-            locations=_terms(options, "locations"),
-            workplaces=_terms(options, "workplaces", ("remote", "hybrid", "on-site")),
-            required_phrases=_terms(options, "required_phrases"),
+            seniority=terms(options, "seniority", LEVELS),
+            locations=terms(options, "locations"),
+            workplaces=terms(options, "workplaces", ("remote", "hybrid", "on-site")),
+            required_phrases=terms(options, "required_phrases"),
         ),
     )
