@@ -73,7 +73,7 @@ Evaluate work authorization, sponsorship needs and availability, permitted senio
 | Unknown | No failure, but at least one applicable constraint lacks evidence or has conflicting evidence | Keep visible in a separate review group |
 | Eligible | All applicable constraints pass | Include in the eligible group |
 
-Skip disabled rules. With no active rules, label the result as passing configured checks with no constraints evaluated. Record each rule's outcome and evidence. These labels describe configured checks only.
+Skip disabled rules. With no active rules, report UNKNOWN and explain that no checks ran. ELIGIBLE requires positive evidence for at least one active rule and no failed or unresolved checks. Record each rule's outcome and evidence. These labels describe configured checks only.
 
 For example, if sponsorship is required and a posting says nothing about sponsorship, eligibility is unknown. An explicit refusal makes it ineligible. Neither outcome changes the technical score.
 

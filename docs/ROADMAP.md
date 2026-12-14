@@ -1,6 +1,6 @@
 # Job Scout roadmap
 
-**Status** — Phase 2 implemented locally, pending review. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
+**Status** — Phase 3 implemented locally, pending review. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
 
 Each phase builds on the preceding one. Phase 5 completes the local MVP. Sheets and scheduled runs remain optional. Before closing a phase, update usage documentation, add automated tests for new behavior, run the relevant suite and record limitations. Keep default tests offline and free of credentials.
 
@@ -39,9 +39,9 @@ Covers FR-002 through FR-006 and FR-016. FR-005 starts with board selection. Val
 
 Covers FR-007, FR-008 and FR-017.
 
-- [ ] Implement configurable classification across the four target categories, synonyms and exclusions.
-- [ ] Evaluate work authorization, sponsorship, seniority and other mandatory rules independently of technical fit.
-- [ ] Test missing and conflicting evidence, explicit failures, disabled rules and multiple simultaneous constraints.
+- [x] Implement configurable classification across the four target categories, synonyms and exclusions.
+- [x] Evaluate work authorization, sponsorship, seniority and other mandatory rules independently of technical fit.
+- [x] Test missing and conflicting evidence, explicit failures, disabled rules and multiple simultaneous constraints.
 
 **Exit check** — An otherwise matching job with unknown sponsorship appears for review. A confirmed hard failure takes precedence over unknowns. Every decision has a private explanation.
 

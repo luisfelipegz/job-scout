@@ -13,3 +13,5 @@ name = "Example Labs"
 provider = "ashby"
 board_id = "examplelabs"
 enabled = true
+
+# Optional search rules live separately in search.example.toml.

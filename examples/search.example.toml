@@ -1,0 +1,21 @@
+# Fictional preferences. Copy to private/search.toml before editing.
+[search]
+categories = ["quantitative_research", "machine_learning", "data_science", "research_engineering"]
+include = []
+exclude = []
+# Optional role filters. Uncomment to enable.
+# exclude_titles = ["intern", "internship", "manager", "director", "head of"]
+# exclude_student_only = true
+exclude_unknown = false
+
+[synonyms]
+research_engineering = ["simulation research developer"]
+
+[eligibility]
+needs_sponsorship = true
+# has_work_authorization = true
+# experience_years = 4
+# seniority = ["mid", "senior"]
+# locations = ["Chicago", "Boston"]
+# workplaces = ["hybrid", "remote"]
+# required_phrases = ["flexible hours"]
