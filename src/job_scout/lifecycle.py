@@ -6,7 +6,16 @@ from collections import Counter
 from typing import Any
 
 RULES = "lifecycle-1"
-REASONS = ("technical", "preference", "eligibility", "timing", "seniority", "other")
+REASONS = (
+    "technical",
+    "preference",
+    "eligibility",
+    "timing",
+    "seniority",
+    "work_authorization",
+    "employment_type",
+    "other",
+)
 REJECTED = ("dismissed", "not_qualified", "not_interested")
 PAUSED = (*REJECTED, "skipped", "revisit")
 SCHEMA = """

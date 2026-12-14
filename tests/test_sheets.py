@@ -46,7 +46,7 @@ def row(t: Data, n: int) -> list[Data]:
     while len(rows) < n:
         rows.append({"values": []})
     cells: list[Data] = rows[n - 1]["values"]
-    while len(cells) < 16:
+    while len(cells) < 17:
         cells.append({})
     return cells
 
@@ -265,8 +265,17 @@ def test_manual_edits(db: sqlite3.Connection) -> None:
     sync(db, KEY, api)
     assert db.execute("SELECT feedback FROM jobs").fetchone()[0] == "interested"
     cells[14] = literal("Applied")
-    with pytest.raises(ValueError, match="reconciliation"):
-        sync(db, KEY, api)
+    sync(db, KEY, api, daily_only=True)
+    sync(db, KEY, api)
+    assert db.execute("SELECT application FROM jobs").fetchone()[0] == "applied"
+    assert (
+        db.execute("SELECT count(*) FROM decisions WHERE action='applied'").fetchone()[
+            0
+        ]
+        == 1
+    )
+    assert not db.execute("SELECT * FROM submission_events").fetchall()
+    assert cells[14] == literal("Applied")
     assert Book(api.data, KEY).total == 1
     cells[3] = literal("Edited")
     with pytest.raises(ValueError, match="edited manually"):
@@ -454,3 +463,125 @@ def test_multiple_links_prevent_duplicate_application(db: sqlite3.Connection) ->
     with pytest.raises(ValueError, match="existing"):
         sync(db, KEY, api, dry=True, action=APPLY)
     assert api.writes == 0
+
+
+@pytest.mark.parametrize(
+    ("note", "reason"),
+    [
+        (
+            "Requires too much senior-level software engineering experience.",
+            "seniority",
+        ),
+        ("Strong technical match, but contractor position.", "employment_type"),
+        ("Not enough experience in semiconductor materials.", "technical"),
+        ("Good fit, but employer does not sponsor visas.", "work_authorization"),
+        ("Not interested in this type of role.", "preference"),
+        ("Student-only recruitment", "eligibility"),
+        ("  Unclear.\nReview this.  ", "other"),
+        ("", None),
+    ],
+)
+def test_lead_feedback(db: sqlite3.Connection, note: str, reason: str | None) -> None:
+    api = Server()
+    approved(db, api)
+    tab_data = api.data["sheets"][5]
+    assert row(tab_data, 1)[16] == literal("Feedback / Rejection Reason")
+    cells = row(tab_data, 2)
+    cells[14] = literal("Dismissed")
+    cells[16] = literal(note)
+    sync(db, KEY, api, dry=True)
+    assert not db.execute("SELECT * FROM decisions").fetchall()
+    sync(db, KEY, api, daily_only=True)
+    count = api.writes
+    sync(db, KEY, api, daily_only=True)
+    assert api.writes == count
+    assert [
+        tuple(r)
+        for r in db.execute("SELECT job,action,reason,note,origin FROM decisions")
+    ] == [(1, "dismissed", reason, note or None, "sheets")]
+    assert cells[14] == literal("Dismissed") and cells[16] == literal(note)
+    cells[16] = literal("Needs a visa")
+    sync(db, KEY, api)
+    cells[16] = {}
+    sync(db, KEY, api)
+    assert [r[0] for r in db.execute("SELECT note FROM decisions ORDER BY id")] == [
+        note or None,
+        "Needs a visa",
+    ]
+
+
+def test_comment_only_and_orphan(db: sqlite3.Connection) -> None:
+    api = Server()
+    approved(db, api)
+    leads = api.data["sheets"][5]
+    cells = row(leads, 2)
+    cells[16] = literal("Strong fit, but contract")
+    sync(db, KEY, api)
+    sync(db, KEY, api)
+    assert db.execute("SELECT feedback FROM jobs").fetchone()[0] == "unseen"
+    assert not db.execute("SELECT * FROM decisions").fetchall()
+    assert (
+        db.execute(
+            "SELECT count(*) FROM events WHERE kind='sheets note/employment_type'"
+        ).fetchone()[0]
+        == 1
+    )
+    row(leads, 3)[16] = literal("Misplaced")
+    with pytest.raises(ValueError, match="lead ID"):
+        sync(db, KEY, api)
+
+
+def test_applied_details_later(db: sqlite3.Connection) -> None:
+    api = Server()
+    approved(db, api)
+    cells = row(api.data["sheets"][5], 2)
+    cells[14] = literal("Applied")
+    cells[16] = literal("Great fit")
+    sync(db, KEY, api)
+    approved(db, api, APPLY)
+    sync(db, KEY, api)
+    assert Book(api.data, KEY).total == 2
+    assert db.execute("SELECT count(*) FROM submission_events").fetchone()[0] == 1
+    assert cells[16] == literal("Great fit")
+    cells[14] = literal("New")
+    with pytest.raises(ValueError, match="reconciliation"):
+        sync(db, KEY, api)
+    assert cells[14] == literal("New")
+
+
+def test_legacy_sheet_and_manual_status_conflict(db: sqlite3.Connection) -> None:
+    api = Server()
+    approved(db, api)
+    leads = api.data["sheets"][5]
+    row(leads, 1)[16] = {}
+    leads["properties"]["gridProperties"]["columnCount"] = 16
+    cells = row(leads, 2)
+    cells[14] = literal("Interested")
+    sync(db, KEY, api)
+    assert not row(leads, 1)[16]
+    storage.track(db, 1, "dismissed", None, None)
+    with pytest.raises(ValueError, match="conflicts with local"):
+        sync(db, KEY, api)
+    assert cells[14] == literal("Interested")
+
+
+def test_feedback_write_recovery(db: sqlite3.Connection) -> None:
+    api = Server()
+    approved(db, api)
+    cells = row(api.data["sheets"][5], 2)
+    cells[14] = literal("Dismissed")
+    cells[16] = literal("Contractor")
+    api.fail = True
+    with pytest.raises(httpx.ReadTimeout):
+        sync(db, KEY, api)
+    api.fail = False
+    cells[16] = literal("Changed during recovery")
+    with pytest.raises(ValueError, match="Unconfirmed write"):
+        sync(db, KEY, api)
+    assert not db.execute("SELECT * FROM decisions").fetchall()
+    cells[16] = literal("Contractor")
+    sync(db, KEY, api)
+    sync(db, KEY, api)
+    assert [tuple(r) for r in db.execute("SELECT note,reason FROM decisions")] == [
+        ("Contractor", "employment_type")
+    ]

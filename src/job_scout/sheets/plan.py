@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from job_scout import daily, freshness, lifecycle, registry, storage
 from job_scout.models import JobPosting
+from job_scout.sheets.feedback import classify
 from job_scout.sheets.google import Data
 from job_scout.sheets.workbook import (
     ACTIVITY,
@@ -142,6 +143,11 @@ def build(
         {"leads": {}, "links": {}, "events": dict(state.get("events", {}))}, book.total
     )
     target = book.tabs.get(LEADS)
+    notes: dict[str, str] = {}
+    manual_status = dict(state.get("manual_status", {}))
+    plan.state.update(notes=notes, manual_status=manual_status)
+    if state.get("notes") and target and not target.val(1, 16):
+        raise ValueError("Missing feedback column. Restore Q before syncing.")
     if target and not state:
         raise ValueError(
             "Leads tab exists without a local binding. Restore the matching database before sync."
@@ -154,11 +160,17 @@ def build(
     last = 1
     if target:
         for i in range(2, target.size + 1):
-            line = target.row(i, 16)
+            line = target.row(i, 17)
             if all(x == "" for x in line):
                 continue
             if not str(line[0]).isdigit() or int(line[0]) in rows:
                 raise ValueError(f"Invalid or duplicate lead ID at row {i}.")
+            if not isinstance(line[16], str) or "formulaValue" in target.cell(
+                i, 16
+            ).get("userEnteredValue", {}):
+                raise ValueError(f"Use plain text for feedback at Q{i}.")
+            if line[16]:
+                notes[str(line[0])] = digest(line[16])
             rows[int(line[0])] = (i, line)
             last = i
     if set(map(str, rows)) != set(state.get("leads", {})):
@@ -259,22 +271,47 @@ def build(
             manual = remote[14]
             if remote[15] != previous["synced"]:
                 plan.conflicts.append(f"Leads P{dest} was edited manually.")
-            if manual != previous["status"] and not (manual == "Applied" and explicit):
+            note = (
+                remote[16] if notes.get(sid) != state.get("notes", {}).get(sid) else ""
+            )
+            if not note.strip():
+                note = ""
+            changed_status = manual != previous["status"]
+            if changed_status:
+                manual_status[sid] = manual
+            if manual == "Applied" and not explicit and not oldlink:
+                if stage == "none":
+                    plan.local.append([k, None, "applied", None])
+                    plan.warnings.append(
+                        f"#{k} marked Applied locally. Confirm tracker details separately."
+                    )
+                status = "Applied"
+            elif changed_status and not (manual == "Applied" and explicit):
                 if (
                     manual not in STATUS
                     or feedback in ("skipped", "not_qualified", "not_interested")
                     or stage != "none"
                     or explicit
+                    or oldlink
                     or (previous["status"] != status and manual != status)
                 ):
                     plan.conflicts.append(
-                        f"Leads O{dest} needs explicit reconciliation. Use --applied or --link for submissions."
+                        f"Leads O{dest} needs explicit reconciliation."
                     )
                 else:
                     feedback = STATUS[manual]
                     status = manual
-                    if row["feedback"] != feedback:
+                    if row["feedback"] != feedback and not (
+                        note and manual == "Dismissed"
+                    ):
                         plan.local.append([k, feedback, None, None])
+            elif sid in manual_status and manual != status and not explicit:
+                plan.conflicts.append(f"Leads O{dest} conflicts with local history.")
+            if note:
+                if manual == "Dismissed" and feedback == "dismissed":
+                    plan.local.append([k, feedback, None, note, classify(note)])
+                else:
+                    plan.local.append([k, None, None, note, classify(note)])
         else:
             remote = []
             dest = last + 1
@@ -312,7 +349,9 @@ def build(
             linked.add(n)
             new_stage = STAGES[rec[11]]
             if stage != new_stage:
-                if stage != (oldlink["stage"] if oldlink else "none"):
+                if stage != (oldlink["stage"] if oldlink else "none") and not (
+                    explicit and stage == "applied"
+                ):
                     plan.conflicts.append(
                         f"Conflicting local stage for #{k} and Applications L{n}."
                     )
@@ -349,16 +388,18 @@ def build(
                                 f"Activity Log row {i} | {event[3]} | {event[6]} | {event[7]}",
                             ]
                         )
-        elif matches:
+        elif matches and not previous:
             plan.warnings.append(
                 f"Hold #{k} for possible Applications rows {sorted(matches)}."
             )
-            if previous:
-                plan.state["leads"][sid] = previous
             continue
-        elif stage != "none":
+        elif stage != "none" and not (previous and remote[14] == "Applied"):
             plan.conflicts.append(f"#{k} needs a confirmed date and CV or --link.")
             continue
+        if previous and matches and not (explicit or oldlink):
+            plan.warnings.append(
+                f"Hold tracker link for #{k} pending review of rows {sorted(matches)}."
+            )
         used.add(groups[k])
         info = json.loads(row["assessment"])
         timing = freshness.assess(row, now, policy)
@@ -411,7 +452,7 @@ def build(
         plan.requests[:0] = create(sheet, max(1000, last + 100))
         plan.changes.insert(
             0,
-            f"Create {LEADS} A1:P1 with filters, frozen header, ID, status dropdown and ASAP highlighting.",
+            f"Create {LEADS} A1:Q1 with filters, frozen header, ID, status dropdown and ASAP highlighting.",
         )
     elif last > target.size:
         plan.requests.insert(

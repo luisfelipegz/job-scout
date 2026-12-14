@@ -31,8 +31,18 @@ def commit(
         db.execute(
             "CREATE TABLE IF NOT EXISTS sheet_sync(book TEXT PRIMARY KEY,state TEXT NOT NULL)"
         )
-        for k, feedback, stage, note in updates:
-            storage.track(db, k, feedback, stage, note, origin="sheets")
+        for k, feedback, stage, note, *annotation in updates:
+            reason = annotation[0] if annotation else None
+            if reason and not feedback and not stage:
+                # A standalone observation is not a decision or training label.
+                db.execute(
+                    "INSERT INTO events(job,at,kind,note) VALUES(?,?,?,?)",
+                    (k, storage.now(), f"sheets note/{reason}", note),
+                )
+            else:
+                storage.track(
+                    db, k, feedback, stage, note, reason=reason, origin="sheets"
+                )
         db.execute(
             "INSERT OR REPLACE INTO sheet_sync VALUES(?,?)", (key, json.dumps(data))
         )
@@ -51,6 +61,10 @@ def verify(book: Book, journal: Data) -> bool:
         if not row[0]:
             continue
         sid = str(row[0])
+        if "notes" in expected and expected["notes"].get(sid, digest("")) != digest(
+            target.val(i, 16)
+        ):
+            return False
         if sid in seen or expected["leads"].get(sid) != {
             "hash": digest(row[:14]),
             "status": row[14],

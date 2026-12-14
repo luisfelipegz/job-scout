@@ -37,6 +37,7 @@ LOG = [
     "Next Action",
     "Due Date",
 ]
+FEEDBACK = "Feedback / Rejection Reason"
 COLUMNS = [
     "Job Scout ID",
     "First discovered",
@@ -54,6 +55,7 @@ COLUMNS = [
     "Application URL",
     "Lead status",
     "Last synchronized",
+    FEEDBACK,
 ]
 STAGES = {
     "Applied": "applied",
@@ -153,7 +155,13 @@ class Book:
         if self.total != len(self.records):
             raise ValueError("Dashboard B4 differs from dated applications.")
         if LEADS in self.tabs:
-            self.tabs[LEADS].expect(1, COLUMNS)
+            leads = self.tabs[LEADS]
+            leads.expect(1, COLUMNS[:16])
+            if leads.val(1, 16) or any(
+                c == 16 and "userEnteredValue" in cell
+                for (_, c), cell in leads.cells.items()
+            ):
+                leads.expect(1, COLUMNS)
 
     def validate(self, row: int, cv: str, track: str) -> None:
         a = self.apps
@@ -205,7 +213,7 @@ def create(sheet: int, rows: int) -> list[Data]:
         "startRowIndex": 0,
         "endRowIndex": 1,
         "startColumnIndex": 0,
-        "endColumnIndex": 16,
+        "endColumnIndex": 17,
     }
     return [
         {
@@ -215,7 +223,7 @@ def create(sheet: int, rows: int) -> list[Data]:
                     "sheetId": sheet,
                     "gridProperties": {
                         "rowCount": rows,
-                        "columnCount": 16,
+                        "columnCount": 17,
                         "frozenRowCount": 1,
                         "frozenColumnCount": 1,
                     },
@@ -242,7 +250,7 @@ def create(sheet: int, rows: int) -> list[Data]:
                         "sheetId": sheet,
                         "startRowIndex": 0,
                         "startColumnIndex": 0,
-                        "endColumnIndex": 16,
+                        "endColumnIndex": 17,
                     }
                 }
             }
@@ -276,7 +284,7 @@ def create(sheet: int, rows: int) -> list[Data]:
                             "sheetId": sheet,
                             "startRowIndex": 1,
                             "startColumnIndex": 0,
-                            "endColumnIndex": 16,
+                            "endColumnIndex": 17,
                         }
                     ],
                     "booleanRule": {
@@ -312,6 +320,7 @@ def create(sheet: int, rows: int) -> list[Data]:
                 (4, 6, 265),
                 (13, 14, 290),
                 (15, 16, 245),
+                (16, 17, 360),
             ]
         ],
     ]

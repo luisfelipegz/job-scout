@@ -48,10 +48,30 @@ The optional daily flag runs standard reconciliation only after a successful liv
 
 ## Workbook ownership
 
-- **Job Scout Leads** uses stable local IDs in A. New rows follow current recommendation order with Apply ASAP highlighted. Existing rows keep their positions. Filter or sort the full table, never a single column. A–N and P belong to Job Scout. Original publication and elapsed whole days stay blank when uncertain. P records the last change synchronized for that row. Edit O to New, Interested, Revisit or Dismissed. Applied requires the explicit workflow below. Do not reuse a database with unrelated IDs.
+- **Job Scout Leads** uses stable local IDs in A. New rows follow current recommendation order with Apply ASAP highlighted. Existing rows keep their positions. Filter or sort the full table, never a single column. A–N and P belong to Job Scout. Original publication and elapsed whole days stay blank when uncertain. P records the last change synchronized for that row. Edit O to New, Interested, Revisit, Dismissed or Applied. Enter optional plain text in Q (Feedback / Rejection Reason). Do not reuse a database with unrelated IDs.
 - **Applications** has its original 15 headers in row 4. Only a confirmed application can populate an empty, preformatted row from row 5 onward. Job Scout writes the actual submission date, employer, title, career track, location, URL, CV ID and Applied stage. F, G, I, K, M, N and O stay untouched. Fill in work type, source, priority, cover letter, compensation and notes yourself as appropriate. The existing formula in N must already be present.
 - **CV Versions** must contain the confirmed ID in column A, and that ID must also be allowed by the destination J dropdown. Choose the career track exactly as offered in D. The stage dropdown in L must include Applied. The Lists tab and Dashboard formulas are never edited.
 - **Activity Log** stays manually authored. Record interviews, replies, assessments and follow-ups there. For uniquely matched linked applications, sync mirrors event type, summary and next action into local history. Ambiguous entries stay in Sheets. An edited event can produce a new historical note.
+
+### Everyday feedback
+
+Run `python -m job_scout daily --sync-leads` to import edits after discovery.
+The printed digest precedes this import. Use `python -m job_scout sheets sync`
+to import edits without another search. Use `python -m job_scout history 123 --details`
+with the lead ID to see private notes and decisions.
+
+- Choose Dismissed and optionally explain why. Notes are saved verbatim. A short
+  set of keyword rules tags practical restrictions before technical gaps.
+  Ambiguous notes fall back to other. A comment alone records an observation.
+  Leaving Q blank creates no negative signal. Clearing Q retains prior history.
+- Applied records the local application and suppresses repeat recommendations.
+  No submission date, CV or tracker entry is inferred. Use the explicit workflow
+  below to add a confirmed record or link an existing one. Later stages are preserved.
+- Sort the entire A–Q range. Invalid IDs and conflicting edits stop sync.
+  Existing 16-column sheets remain supported. After a backup, append Q with
+  the exact header `Feedback / Rejection Reason` and extend the existing filter
+  through Q before entering notes. Routine sync never migrates an existing sheet.
+  Notes remain private to your workbook and local files, including sync backups.
 
 ## Confirming submissions and linking
 
