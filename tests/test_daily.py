@@ -461,3 +461,26 @@ def test_monitor_complete_runs_only(capsys: pytest.CaptureFixture[str]) -> None:
     with database() as db:
         assert [r[0] for r in db.execute("SELECT run FROM monitoring")] == [1, 3]
         assert db.execute("SELECT count(*) FROM evaluations").fetchone()[0] == 2
+
+
+def test_read_only_market_across_duplicate_sources(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from job_scout.skills.market import load
+
+    first = replace(ONE, description="Requirements: Python. " + BODY * 3)
+    other = replace(first, source="ashby", url=first.url + "?utm_source=other")
+    Path("private/config.toml").write_text(CONFIG + CONFIG.replace("lever", "ashby"))
+    with patch.dict(
+        PROVIDERS, {"lever": lambda *_: feed(first), "ashby": lambda *_: feed(other)}
+    ):
+        assert main(["daily"]) == 0
+    baseline = DATABASE.read_bytes()
+    sample = load()
+    assert len(sample.posts) == 1 and sample.raw == 2
+    assert sample.posts[0].platforms == {"lever", "ashby"}
+    assert main(["skills", "demand", "--category", "research", "--top", "1"]) == 0
+    assert "|data analysis|1|" in capsys.readouterr().out  # alphabetical tie break
+    assert main(["skills", "explain", "python"]) == 0
+    assert "Requirements: Python" in capsys.readouterr().out
+    assert DATABASE.read_bytes() == baseline

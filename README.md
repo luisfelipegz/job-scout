@@ -336,3 +336,10 @@ This offline command rebuilds the private event log, training split, later
 holdout and baseline report in `private/passive/`. It never trains or promotes
 a model. See [passive feedback](docs/PASSIVE.md) for label rules, exclusions
 and safeguards.
+
+### Offline skill demand
+
+Run `python -m job_scout skills demand --top 30` after daily discovery.
+Use `python -m job_scout skills explain pytorch` to inspect stored evidence.
+See [Phase VI usage and roadmap](docs/SKILLS.md) for private reporting,
+coverage limits and employer-balanced statistics.
