@@ -130,7 +130,9 @@ def observe(
         )
 
 
-def link(db: sqlite3.Connection) -> tuple[dict[int, int], list[str]]:
+def link(
+    db: sqlite3.Connection, *, persist: bool = True
+) -> tuple[dict[int, int], list[str]]:
     """Rebuild reversible evidence groups. Never combine distinct requisitions."""
     rows = db.execute("""SELECT id,employer,source,board,canonical,
         json_extract(posting,'$.requisition_id') req FROM jobs JOIN sources USING(source,board)
@@ -184,8 +186,9 @@ def link(db: sqlite3.Connection) -> tuple[dict[int, int], list[str]]:
             boards[a].update(boards[b])
             requirements[a] = requirements[a] or requirements[b]
             edges.append((other, key, field))
-    db.execute("DELETE FROM job_links")
-    db.executemany("INSERT INTO job_links VALUES(?,?,?)", edges)
+    if persist:
+        db.execute("DELETE FROM job_links")
+        db.executemany("INSERT INTO job_links VALUES(?,?,?)", edges)
     return {i: root(i) for i in parent}, [f"{a},{b} ({field})" for a, b, field in edges]
 
 

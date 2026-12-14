@@ -1,0 +1,6 @@
+# Optional. Copy to private/freshness.toml for the daily pilot.
+[freshness]
+# Maximum extra ordering points within an existing queue (0–10).
+max_bonus = 5
+# Maximum age in hours for the Apply ASAP section (0 disables it).
+asap_hours = 72

@@ -11,11 +11,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from job_scout import freshness
 from job_scout.models import JobPosting
 from job_scout.views import Opportunity
 
 DATABASE = Path("private/job-scout.sqlite3")
-SCHEMA = """
+SCHEMA = (
+    """
 CREATE TABLE runs(id INTEGER PRIMARY KEY, started TEXT NOT NULL, mode TEXT NOT NULL,
     incomplete INTEGER NOT NULL DEFAULT 0, digest TEXT);
 CREATE TABLE scans(run INTEGER REFERENCES runs, source TEXT, board TEXT, status TEXT,
@@ -35,6 +37,8 @@ CREATE TABLE events(id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs
 CREATE INDEX job_events ON events(job,id);
 PRAGMA user_version = 1;
 """
+    + freshness.SCHEMA
+)
 
 
 def now() -> str:
@@ -83,7 +87,25 @@ def database(
             raise ValueError("Unsupported database version. History left intact.")
         from job_scout.registry import SCHEMA as registry_schema
 
-        db.executescript("BEGIN IMMEDIATE;" + registry_schema + "COMMIT;")
+        db.executescript(
+            "BEGIN IMMEDIATE;" + registry_schema + freshness.SCHEMA + "COMMIT;"
+        )
+        with db:
+            missing_dates = db.execute("""SELECT id FROM jobs
+              WHERE NOT EXISTS (SELECT 1 FROM publication WHERE job=jobs.id)""").fetchall()
+            for (key,) in missing_dates:
+                r = db.execute(
+                    "SELECT id,posting,first_seen,last_seen FROM jobs WHERE id=?",
+                    (key,),
+                ).fetchone()
+                freshness.observe(
+                    db,
+                    r["id"],
+                    restore(r["posting"]),
+                    r["first_seen"],
+                    r["last_seen"],
+                    None,
+                )
         yield db
         db.commit()
     finally:
@@ -206,6 +228,8 @@ def record(
                 "UPDATE jobs SET settings=?,assessment=?,queue=? WHERE id=?",
                 (settings, assessment, queue, key),
             )
+    if not offline:
+        freshness.observe(db, key, job, old["first_seen"] if old else stamp, stamp, run)
     if event != "unchanged":
         db.execute(
             "INSERT INTO events(job,at,run,kind,snapshot,assessment) VALUES(?,?,?,?,?,?)",

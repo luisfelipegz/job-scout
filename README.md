@@ -17,6 +17,8 @@ On Windows use `.venv\Scripts\Activate.ps1` in PowerShell to activate the enviro
 
 ## Daily pilot
 
+Use `python -m job_scout daily --current` for the full cached shortlist. [Apply ASAP](docs/DAILY.md#publication-dates-and-apply-asap) highlights strong matches with credible original publication dates within 72 hours. Applications remain manual.
+
 With your three private configuration files in place, run from the repository root.
 
 ```sh

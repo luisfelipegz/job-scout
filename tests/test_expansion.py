@@ -271,6 +271,7 @@ def test_migrate_existing_history_and_aliases(
         legacy, 1, JOB, None, settings.assess(JOB), "prior", storage.fingerprint(JOB)
     )
     storage.track(legacy, 1, "interested", "interview", "saved")
+    legacy.execute("DROP TABLE publication")  # Original V-E2 schema
     legacy.commit()
     legacy.close()
     config = tmp_path / "boards.toml"

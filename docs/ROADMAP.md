@@ -85,6 +85,7 @@ Covers FR-011, FR-012 and FR-016.
 - [x] V-E0 adds eight overlapping discovery areas and audits category-only exclusions independently of fit-v3.
 - [x] V-E1 adds a persistent registry, source health, paced retrieval, resumable board checkpoints and reversible cross-source links.
 - [x] V-E2 expanded the live pilot from 31 to 71 employers across eight areas. See the [board verification workflow](DAILY.md#expanding-employer-coverage). Review results before the next expansion.
+- [x] V-F adds publication provenance, freshness-aware daily ordering and an Apply ASAP section for recent priority matches.
 - [ ] Measure coverage, failures and incremental relevant opportunities before growing to 300 and later 500+ employers. Require explicit access and retention policies for future general and specialist search services.
 - [ ] Run a seven-day local pilot after review.
 

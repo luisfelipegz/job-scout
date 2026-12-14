@@ -289,3 +289,146 @@ def test_audit_retained_and_tracking_errors(capsys: pytest.CaptureFixture[str]) 
         main(["track", "1"])
     with database() as db:
         assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 1
+
+
+def test_asap_backlog_and_unchanged_digest(capsys: pytest.CaptureFixture[str]) -> None:
+    from datetime import timedelta
+
+    now = datetime(2026, 1, 10, 12, tzinfo=UTC)
+    Path("private/config.toml").write_text(CONFIG.replace("lever", "greenhouse"))
+    recent = replace(ONE, source="greenhouse", published_at=now - timedelta(hours=72))
+    old = replace(
+        recent,
+        job_id="3",
+        url="https://example.org/3",
+        published_at=now - timedelta(days=50),
+        updated_at=now,
+    )
+    missing = replace(old, job_id="4", url="https://example.org/4", published_at=None)
+    review = replace(TWO, source="greenhouse", published_at=now)
+    unsuitable = replace(
+        recent,
+        job_id="5",
+        url="https://example.org/5",
+        location="Munich, Germany",
+        published_at=now,
+    )
+    result = feed(old, recent, missing, review, unsuitable)
+    with (
+        patch("job_scout.storage.now", return_value=now.isoformat()),
+        patch.dict(PROVIDERS, {"greenhouse": lambda *_: result}),
+    ):
+        assert main(["daily"]) == 0
+        out = capsys.readouterr().out
+        assert (
+            "Apply ASAP (1)" in out
+            and "Priority applications (2)" in out
+            and "Worth reviewing (1)" in out
+        )
+        assert out.index("#2 [new]") < out.index("#1 [new]") and "#5 [new]" not in out
+        assert (
+            "age 72.0h" in out
+            and "confidence high" in out
+            and "Original publication uncertain" in out
+        )
+        assert out.count(recent.url) == 1
+        assert main(["daily"]) == 0
+        assert "Apply ASAP (0)" in capsys.readouterr().out
+        assert main(["daily", "--current"]) == 0
+        assert "Apply ASAP (1)" in capsys.readouterr().out
+        assert main(["track", "2", "--application", "applied"]) == 0
+        assert main(["daily", "--current"]) == 0
+        assert "Apply ASAP (0)" in capsys.readouterr().out
+    with database() as db:
+        assert (
+            db.execute("select queue from jobs where id=2").fetchone()[0] == "priority"
+        )
+        assert db.execute("select count(*) from runs").fetchone()[0] == 2
+
+
+def test_reopening_keeps_original_publication(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    Path("private/config.toml").write_text(CONFIG.replace("lever", "greenhouse"))
+    job = replace(
+        TWO, source="greenhouse", published_at=datetime(2025, 1, 1, tzinfo=UTC)
+    )
+    responses = iter([feed(job), feed(), feed(), feed(replace(job, published_at=None))])
+    with (
+        patch("job_scout.storage.now", return_value="2026-01-10T00:00:00+00:00"),
+        patch.dict(PROVIDERS, {"greenhouse": lambda *_: next(responses)}),
+    ):
+        for _ in range(4):
+            assert main(["daily"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "[reopened]" in out
+        and "Published 2025-01-01" in out
+        and "Apply ASAP (1)" not in out
+    )
+
+
+def test_ashby_republication_no_original(capsys: pytest.CaptureFixture[str]) -> None:
+    Path("private/config.toml").write_text(CONFIG.replace("lever", "ashby"))
+    job = replace(TWO, source="ashby", published_at=datetime(2025, 1, 1, tzinfo=UTC))
+    newer = replace(job, published_at=datetime(2026, 1, 9, tzinfo=UTC))
+    responses = iter([feed(job), feed(newer), feed(newer)])
+    with (
+        patch("job_scout.storage.now", return_value="2026-01-10T00:00:00+00:00"),
+        patch.dict(PROVIDERS, {"ashby": lambda *_: next(responses)}),
+    ):
+        for _ in range(3):
+            assert main(["daily"]) == 0
+        assert main(["history", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "Apply ASAP (1)" not in out and "last published 2026-01-09" in out
+    assert out.count("republished") == 1 and out.count("[new] Acme") == 1
+
+
+def test_freshness_ordering_without_reclassification(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    Path("private/config.toml").write_text(CONFIG.replace("lever", "greenhouse"))
+    older = replace(
+        ONE, source="greenhouse", published_at=datetime(2025, 1, 1, tzinfo=UTC)
+    )
+    newer = replace(
+        older, job_id="2", url=TWO.url, published_at=datetime(2026, 1, 5, tzinfo=UTC)
+    )
+    with (
+        patch("job_scout.storage.now", return_value="2026-01-10T00:00:00+00:00"),
+        patch.dict(PROVIDERS, {"greenhouse": lambda *_: feed(older, newer)}),
+    ):
+        assert main(["daily"]) == 0
+        initial = capsys.readouterr().out
+        assert initial.index("#2 [new]") < initial.index("#1 [new]")
+        Path("private/freshness.toml").write_text(
+            "[freshness]\nmax_bonus=0\nasap_hours=0"
+        )
+        assert main(["daily", "--current"]) == 0
+        original = capsys.readouterr().out
+        assert original.index("#1 [cached]") < original.index("#2 [cached]")
+        assert (
+            "Priority applications (2)" in initial
+            and "Priority applications (2)" in original
+        )
+
+
+def test_conflicting_first_publication_requires_review(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    Path("private/config.toml").write_text(CONFIG.replace("lever", "greenhouse"))
+    job = replace(
+        ONE, source="greenhouse", published_at=datetime(2025, 1, 1, tzinfo=UTC)
+    )
+    responses = iter(
+        [feed(job), feed(replace(job, published_at=datetime(2026, 1, 9, tzinfo=UTC)))]
+    )
+    with (
+        patch("job_scout.storage.now", return_value="2026-01-10T00:00:00+00:00"),
+        patch.dict(PROVIDERS, {"greenhouse": lambda *_: next(responses)}),
+    ):
+        assert main(["daily"]) == main(["daily"]) == 0
+        assert main(["daily", "--current"]) == 0
+    output = capsys.readouterr().out
+    assert "confidence conflicting" in output and "Apply ASAP (1)" not in output

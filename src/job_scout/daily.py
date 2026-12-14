@@ -9,11 +9,13 @@ import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
-from job_scout import registry, storage
+from job_scout import freshness, registry, storage
 from job_scout.config import Company, load_companies
 from job_scout.discovery import broaden, tags
+from job_scout.eligibility import Assessment, Check
 from job_scout.filtering import evaluate
 from job_scout.models import FetchResult, JobPosting
 from job_scout.preferences import Search, load_search
@@ -22,7 +24,6 @@ from job_scout.profile import Profile, load_profile
 from job_scout.providers.common import valid_url
 from job_scout.refinement import refine, refined_fit
 from job_scout.retrieval import retrieve
-from job_scout.technical import technical_order
 from job_scout.views import Opportunity
 
 
@@ -32,6 +33,7 @@ class Settings:
     search: Search
     policy: Policy
     signature: str
+    timing: freshness.Freshness = freshness.DEFAULT
 
     def assess(
         self, job: JobPosting, evidence: dict[str, str] | None = None
@@ -54,7 +56,13 @@ def load_settings(args: argparse.Namespace) -> Settings:
     signature = hashlib.sha256(
         repr(("daily-v3", "fit-v3", profile, search, policy)).encode()
     ).hexdigest()
-    return Settings(profile, search, policy, signature)
+    return Settings(
+        profile,
+        search,
+        policy,
+        signature,
+        freshness.load(getattr(args, "freshness", None)),
+    )
 
 
 def scan(
@@ -137,7 +145,7 @@ def daily(
     if not companies:
         raise ValueError("No active public boards.")
     scope = hashlib.sha256(
-        repr((mode, settings.signature, companies)).encode()
+        repr((mode, settings.signature, companies, settings.timing)).encode()
     ).hexdigest()
     prior = db.execute("""SELECT r.id,r.started,c.signature FROM runs r JOIN checkpoints c ON c.run=r.id
         WHERE r.digest IS NULL ORDER BY r.id DESC LIMIT 1""").fetchone()
@@ -256,22 +264,7 @@ def daily(
                     and old["queue"] == row.queue
                 ):
                     continue
-                entries.append(
-                    (
-                        row.queue,
-                        -(row.priority.value or 0),
-                        technical_order(job, row.fit),
-                        key,
-                        event,
-                        [
-                            f"#{key} [{event}] {job.company} | {job.title} | {job.location or 'Location unspecified'}",
-                            f"  Fit {row.fit.score} | priority {row.priority.value} | authorization {row.priority.authorization.status}",
-                            f"  Geography ×{row.priority.geo.factor:g} — {row.priority.geo.reason}",
-                            f"  {row.reason}",
-                            f"  {job.url}",
-                        ],
-                    )
-                )
+                entries.append((key, event))
             if not offline and not warning:
                 counts["possibly closed"] += storage.missing(
                     db, run, company.provider, company.board_id
@@ -288,16 +281,21 @@ def daily(
             )
     assert run is not None
     with db:
-        return digest_for_run(db, run, mode, started, len(companies))
+        return digest_for_run(db, run, mode, started, len(companies), settings.timing)
 
 
 def digest_for_run(
-    db: sqlite3.Connection, run: int, mode: str, started: str, total: int
+    db: sqlite3.Connection,
+    run: int,
+    mode: str,
+    started: str,
+    total: int,
+    timing: freshness.Freshness = freshness.DEFAULT,
 ) -> tuple[str, int]:
     counts: Counter[str] = Counter()
     alerts = []
     updates = []
-    candidates = []
+    candidates: dict[int, str] = {}
     for record in db.execute(
         "SELECT summary FROM checkpoints WHERE run=? ORDER BY source,board", (run,)
     ):
@@ -306,7 +304,10 @@ def digest_for_run(
         if warning:
             alerts.append(warning)
         updates.extend(changes)
-        candidates.extend(batch)
+        for entry in batch:
+            # A pre-V-F interrupted scan stored rendered lines alongside its IDs.
+            key, event = entry if len(entry) == 2 else entry[3:5]
+            candidates[key] = event
     groups, links = registry.link(db)
     blocked = {
         groups[r[0]]
@@ -324,13 +325,15 @@ def digest_for_run(
         )
         if r[0] in groups
     }
-    selected: dict[str, list[list[str]]] = {"priority": [], "review": []}
-    for queue, _, _, key, event, content in sorted(candidates):
-        group = groups[key]
-        if group in blocked or (mode == "daily" and event == "new" and group in known):
-            continue
-        blocked.add(group)
-        selected[queue].append(content)
+    selected = ordered(
+        db,
+        candidates,
+        groups,
+        blocked,
+        known if mode == "daily" else set(),
+        timing,
+        datetime.fromisoformat(storage.now()),
+    )
     lines = [
         f"Job Scout | {mode} #{run} | {started} | fit-v3",
         f"Boards {total} | incomplete {len(alerts)}",
@@ -348,13 +351,7 @@ def digest_for_run(
             )
         ),
     ]
-    for queue, title in (
-        ("priority", "Priority applications"),
-        ("review", "Worth reviewing"),
-    ):
-        lines.append(f"\n{title} ({len(selected[queue])})")
-        for content in selected[queue]:
-            lines.extend(content)
+    lines.extend(render(selected))
     if updates:
         lines.extend(["\nChanges to tracked jobs", *updates])
     if links:
@@ -368,6 +365,134 @@ def digest_for_run(
     )
     db.execute("DELETE FROM checkpoints WHERE run=?", (run,))
     return text, int(bool(alerts))
+
+
+@dataclass(frozen=True)
+class Listing:
+    key: int
+    queue: str
+    base: float
+    recency: freshness.Recency
+    technical: tuple[float, float, int, str]
+    content: list[str]
+
+    def order(self) -> tuple[str, float, float, tuple[float, float, int, str], int]:
+        return (
+            self.queue,
+            -round(self.base + self.recency.bonus, 6),
+            -self.base,
+            self.technical,
+            self.key,
+        )
+
+
+def listings(
+    db: sqlite3.Connection,
+    candidates: dict[int, str],
+    timing: freshness.Freshness,
+    as_of: datetime,
+) -> list[Listing]:
+    result = []
+    for key, event in candidates.items():
+        row = db.execute(
+            "SELECT * FROM jobs JOIN publication ON id=job WHERE id=?", (key,)
+        ).fetchone()
+        if not row or row["queue"] == "audit" or row["misses"]:
+            continue
+        job = storage.restore(row["posting"])
+        data = json.loads(row["assessment"])
+        fit, priority = data["fit"], data["priority"]
+        auth = Assessment(
+            tuple(Check(**check) for check in priority["authorization"]["checks"])
+        )
+        recency = freshness.assess(row, as_of, timing)
+        value = priority["value"] or 0
+        technical = (
+            -fit["score"],
+            -fit["coverage"],
+            -sum(len(c["matches"]) for c in fit["components"].values()),
+            job.job_id,
+        )
+        content = [
+            f"#{key} [{event}] {job.company} | {job.title} | {job.location or 'Location unspecified'}",
+            f"  Fit {fit['score']} | priority {priority['value']} | authorization {auth.status}",
+            f"  {recency.detail} | ordering bonus +{recency.bonus:g}",
+            f"  Geography ×{priority['geo']['factor']:g} — {priority['geo']['reason']}",
+            f"  {data['reason']}",
+            f"  {job.url}",
+        ]
+        result.append(
+            Listing(
+                key,
+                "asap" if recency.asap else row["queue"],
+                value,
+                recency,
+                technical,
+                content,
+            )
+        )
+    return sorted(result, key=Listing.order)
+
+
+def ordered(
+    db: sqlite3.Connection,
+    candidates: dict[int, str],
+    groups: dict[int, int],
+    blocked: set[int],
+    known: set[int],
+    timing: freshness.Freshness,
+    as_of: datetime,
+) -> dict[str, list[list[str]]]:
+    selected: dict[str, list[list[str]]] = {"asap": [], "priority": [], "review": []}
+    for item in listings(db, candidates, timing, as_of):
+        group = groups[item.key]
+        if group in blocked or (candidates[item.key] == "new" and group in known):
+            continue
+        blocked.add(group)
+        selected[item.queue].append(item.content)
+    return selected
+
+
+def render(selected: dict[str, list[list[str]]]) -> list[str]:
+    lines = [
+        "[new] means newly discovered. Publication age uses employer evidence only."
+    ]
+    for queue, title in (
+        ("asap", "Apply ASAP"),
+        ("priority", "Priority applications"),
+        ("review", "Worth reviewing"),
+    ):
+        lines.append(f"\n{title} ({len(selected[queue])})")
+        for content in selected[queue]:
+            lines.extend(content)
+    return lines
+
+
+def current(
+    db: sqlite3.Connection, companies: list[Company], timing: freshness.Freshness
+) -> str:
+    allowed = {(c.provider, c.board_id) for c in companies}
+    candidates = {
+        r["id"]: "cached"
+        for r in db.execute("""SELECT id,source,board FROM jobs JOIN sources USING(source,board)
+        WHERE misses=0 AND queue!='audit' AND status='active' AND access='public'""")
+        if (r["source"], r["board"]) in allowed
+    }
+    groups, _ = registry.link(db, persist=False)
+    blocked = {
+        groups[r[0]]
+        for r in db.execute(
+            "SELECT id FROM jobs WHERE feedback!='unseen' OR application!='none'"
+        )
+        if r[0] in groups
+    }
+    stamp = storage.now()
+    selected = ordered(
+        db, candidates, groups, blocked, set(), timing, datetime.fromisoformat(stamp)
+    )
+    return "\n".join(
+        [f"Current cached recommendations | {stamp} | fit-v3", *render(selected)]
+    )
 
 
 def history(db: sqlite3.Connection, args: argparse.Namespace) -> str:
@@ -391,8 +516,16 @@ def history(db: sqlite3.Connection, args: argparse.Namespace) -> str:
         raise ValueError("Unknown local posting ID.")
     job = storage.restore(row["posting"])
     evidence = json.loads(row["assessment"])
+    publication = db.execute(
+        "SELECT p.*,j.queue FROM publication p JOIN jobs j ON p.job=j.id WHERE job=?",
+        (args.id,),
+    ).fetchone()
     lines = [
         describe(row),
+        freshness.assess(
+            publication, datetime.fromisoformat(storage.now()), freshness.load()
+        ).detail,
+        f"Employer modified {publication['modified'] or 'unknown'}",
         job.url,
         f"First seen {row['first_seen']} | last seen {row['last_seen']}",
         evidence["reason"],
@@ -421,7 +554,13 @@ def main(argv: Sequence[str]) -> int:
             "--" + name, type=Path, default=Path("private") / (name + ".toml")
         )
     search.add_argument("--priority", type=Path)
+    search.add_argument("--freshness", type=Path)
     mode = search.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--current",
+        action="store_true",
+        help="Order all cached active recommendations as of now",
+    )
     mode.add_argument(
         "--rescore", action="store_true", help="Reassess cached active jobs offline"
     )
@@ -446,7 +585,12 @@ def main(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
     status = 0
     try:
-        if args.command == "daily" and not args.last:
+        if args.command == "daily" and args.current:
+            with storage.database() as db:
+                output = current(
+                    db, load_companies(args.config), freshness.load(args.freshness)
+                )
+        elif args.command == "daily" and not args.last:
             companies = load_companies(args.config)
             settings = load_settings(args)
             with storage.database(create=not args.rescore) as db:

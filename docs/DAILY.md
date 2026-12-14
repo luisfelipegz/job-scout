@@ -35,17 +35,22 @@ This example uses two fictional postings from a mocked board. Both require the s
 Job Scout | daily #1 | 2026-12-14T15:00:00+00:00 | fit-v3
 Boards 1 | incomplete 0
 new 2 | changed 0 | reopened 0 | unchanged 0 | rescored 0 | possibly closed 0 | duplicate rows 0 | tracked 0
+[new] means newly discovered. Publication age uses employer evidence only.
 
-Priority applications (1)
+Apply ASAP (1)
 #1 [new] Example Lab | Research Scientist | Boston, MA
   Fit 92.5 | priority 78.62 | authorization UNKNOWN
+  Published 2026-12-14T09:00:00+00:00 | age 6.0h | Greenhouse first_published | confidence high | freshness urgent | Strong priority match published within 72h | ordering bonus +5
   Geography ×1 — US work location listed
   Strong technical evidence and positive location and career signals
   https://example.org/jobs/1
 
+Priority applications (0)
+
 Worth reviewing (1)
 #2 [new] Example Lab | Applied Scientist | Boston, MA
   Fit 92.5 | priority 55.04 | authorization UNKNOWN
+  Original publication uncertain | unavailable | confidence unknown | ordering bonus +0
   Geography ×1 — US work location listed
   Confirm qualifying years and whether doctoral work counts
   https://example.org/jobs/2
@@ -121,3 +126,30 @@ V-E2 used the existing Greenhouse, Lever and Ashby adapters. The employer list, 
 3. Append a company table for each approved employer to the private configuration. Put its primary area first in the optional `areas` list. Count the employer once for planning. In this pilot each of the eight areas gained five employers.
 4. Run `python -m job_scout daily` and check both `registry` and `registry --coverage`. Compare source keys and canonical application URLs against the baseline. Distinct URLs can still advertise the same vacancy in several locations. Review shared requisitions before interpreting counts as independent openings.
 5. Compare the new digest with prior queues and verify that existing IDs, feedback, applications and historical events survived. Discovery tags overlap. An employer's primary area alone cannot establish the technical content of a job.
+
+## Publication dates and Apply ASAP
+
+Run `python -m job_scout daily --current` to order the full active, untracked shortlist offline. It uses the stored assessments and the current clock. It does not refresh closed listings, rescore jobs, or consume alerts. Use `daily --rescore` after changing your profile or suitability preferences. Use `daily --last` for an exact historical digest, whose ages reflect the time it was generated.
+
+A normal daily digest reports changes. A first scan can discover old listings. The `[new]` marker describes discovery, while the publication line gives the employer evidence. Apply ASAP displays qualifying Priority jobs first, once each, followed by the remaining Priority and Review jobs. The underlying classifications and fit-v3 scores stay fixed. All applications remain manual.
+
+- Greenhouse `first_published` provides high-confidence original publication for that posting ID. The separate `updated_at` field records employer edits.
+- Ashby `publishedAt` records the last publication. An advance on the same posting is recorded as a republication event. The original date stays unknown.
+- Lever's public creation time does not establish publication. A missing, invalid, future, conflicting or timezone-free original timestamp earns no freshness bonus.
+- First seen and last seen are local observations. An observed reopening after two complete absences preserves the original date. Job Scout cannot establish the first appearance of a vacancy that was reissued under an unrelated ID.
+
+The first database open adds a publication table from cached employer fields. The existing snapshots, history and tracking remain intact. Inspect dates and events with `python -m job_scout history ID`.
+
+| Age in elapsed UTC time | Freshness | Default ordering points |
+|---|---|---:|
+| Through 24 hours | Urgent | 5 |
+| Over 24 through 72 hours | Very high | 4 |
+| Over 72 hours through 7 days | High | 3 |
+| Over 7 through 14 days | Moderate | 2 |
+| Over 14 through 30 days | Lower | 1 |
+| Over 30 days | Low | 0 |
+| Unknown original date | Uncertain | 0 |
+
+Only high-confidence Priority postings within 72 hours qualify for Apply ASAP. Within each section, ordering uses application priority plus the bonus, then the unadjusted priority and technical tie breakers. A recent Review or Audit job cannot jump into Priority. Days are elapsed 24-hour intervals.
+
+Optionally copy [the example](../examples/freshness.example.toml) to `private/freshness.toml` or pass `--freshness PATH` to the daily command. The maximum bonus scales all bands proportionally from 0 to 10 points. The ASAP window accepts 0 to 72 whole hours. Set both values to zero for the original suitability ordering.

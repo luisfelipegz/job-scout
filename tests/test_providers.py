@@ -130,3 +130,32 @@ def test_lever_incomplete(second: httpx.Response) -> None:
     with patch("job_scout.providers.lever.PAGE_SIZE", 1):
         result = fetch("lever", httpx.Response(200, json=[ROWS["lever"]]), second)
     assert len(result.jobs) == 1 and result.status == "partial"
+
+
+@pytest.mark.parametrize("provider", ["lever", "greenhouse", "ashby"])
+@pytest.mark.parametrize(
+    "timestamp", ["2026-01-01T01:30:00-04:00", "2026-01-01T01:30:00", None, "invalid"]
+)
+def test_publication_fields(provider: str, timestamp: str | None) -> None:
+    from datetime import UTC, datetime
+
+    row = {
+        **ROWS[provider],
+        "updated_at": "2026-01-02T00:00:00Z",
+        "createdAt": 1700000000000,
+    }
+    if provider == "greenhouse":
+        row["first_published"] = timestamp
+    elif provider == "ashby":
+        row["publishedAt"] = timestamp
+    payload = [row] if provider == "lever" else {"jobs": [row]}
+    job = fetch(provider, httpx.Response(200, json=payload)).jobs[0]
+    expected = (
+        datetime(2026, 1, 1, 5, 30, tzinfo=UTC)
+        if timestamp and timestamp.endswith("-04:00") and provider != "lever"
+        else None
+    )
+    assert job.published_at == expected
+    assert job.updated_at == (
+        datetime(2026, 1, 2, tzinfo=UTC) if provider == "greenhouse" else None
+    )
