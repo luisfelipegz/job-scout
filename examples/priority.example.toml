@@ -13,3 +13,15 @@ leadership_threshold = 1
 # research_years = 4  # only set with verified qualifying years
 advanced_threshold = 6
 strong_score = 70
+
+# Optional example. Uncomment the entire block to enable metro tiers.
+# [geography]
+# preferred_factor = 1.00
+# other_factor = 0.70
+# less_factor = 0.50
+# remote_factor = 1.00
+#
+# [geography.preferred]
+# MA = ["Boston", "Cambridge", "Somerville"]
+# [geography.less_preferred]
+# CO = ["Denver", "Aurora"]

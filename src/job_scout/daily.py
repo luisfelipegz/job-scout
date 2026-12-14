@@ -1,0 +1,482 @@
+"""Manual daily retrieval, digest and local-only follow-up commands."""
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import sys
+import time
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from job_scout import registry, storage
+from job_scout.config import Company, load_companies
+from job_scout.discovery import broaden, tags
+from job_scout.filtering import evaluate
+from job_scout.models import FetchResult, JobPosting
+from job_scout.preferences import Search, load_search
+from job_scout.priority import Policy, local_policy
+from job_scout.profile import Profile, load_profile
+from job_scout.providers.common import valid_url
+from job_scout.refinement import refine, refined_fit
+from job_scout.retrieval import retrieve
+from job_scout.technical import technical_order
+from job_scout.views import Opportunity
+
+
+@dataclass(frozen=True)
+class Settings:
+    profile: Profile
+    search: Search
+    policy: Policy
+    signature: str
+
+    def assess(
+        self, job: JobPosting, evidence: dict[str, str] | None = None
+    ) -> Opportunity:
+        decision = broaden(job, evaluate(job, self.search, borderline=True), evidence)
+        fit = refined_fit(job, self.profile, self.search)
+        if fit.score is not None and fit.score < self.profile.minimum_score:
+            decision = replace(
+                decision,
+                exclusions=(*decision.exclusions, "below minimum technical score"),
+            )
+        return refine(job, decision, fit, self.profile, self.search, self.policy)
+
+
+def load_settings(args: argparse.Namespace) -> Settings:
+    profile = load_profile(args.profile)
+    search = profile.search(load_search(args.search))
+    policy = local_policy(args.priority, args.profile)
+    # No raw configuration in the database. Bump this tag if the pipeline changes.
+    signature = hashlib.sha256(
+        repr(("daily-v3", "fit-v3", profile, search, policy)).encode()
+    ).hexdigest()
+    return Settings(profile, search, policy, signature)
+
+
+def scan(
+    company: Company,
+    feed: FetchResult,
+    counts: Counter[str],
+) -> tuple[list[JobPosting], str, tuple[str, int, int, str]]:
+    jobs: dict[str, JobPosting] = {}
+    errors = list(feed.errors)
+    invalid = feed.invalid_count
+    for job in feed.jobs:
+        if (
+            job.source != company.provider
+            or job.board_id != company.board_id
+            or not job.job_id.strip()
+            or not job.company.strip()
+            or not job.title.strip()
+            or not valid_url(job.url)
+        ):
+            invalid += 1
+            continue
+        if job.job_id in jobs:
+            counts["duplicate rows"] += 1
+            if jobs[job.job_id] != job:
+                errors.append("Conflicting duplicate ID")
+            continue
+        jobs[job.job_id] = job
+    status = feed.status
+    if status == "complete" and (
+        errors or invalid or feed.received_count != len(feed.jobs)
+    ):
+        status = "partial"
+    warning = (
+        ""
+        if status == "complete"
+        else f"{company.name} | {status} | invalid {invalid} | {', '.join(errors)}"
+    )
+    return (
+        list(jobs.values()) if status != "failed" else [],
+        warning,
+        (status, feed.received_count, invalid, json.dumps(errors)),
+    )
+
+
+def describe(row: sqlite3.Row) -> str:
+    job = storage.restore(row["posting"])
+    state = (
+        "possibly closed"
+        if row["misses"] >= 2
+        else "missing once"
+        if row["misses"]
+        else "active"
+    )
+    return f"#{row['id']} {job.company} | {job.title} | {job.location or 'Location unspecified'} | {row['queue']} | {state} | {row['feedback']} | {row['application']}"
+
+
+def batches(
+    db: sqlite3.Connection, companies: list[Company], offline: bool
+) -> Iterator[tuple[Company, FetchResult]]:
+    if not offline:
+        yield from retrieve(companies)
+        return
+    for company in companies:
+        jobs = tuple(
+            storage.restore(r[0])
+            for r in db.execute(
+                "SELECT posting FROM jobs WHERE source=? AND board=? AND misses=0 ORDER BY id",
+                (company.provider, company.board_id),
+            )
+        )
+        yield company, FetchResult(jobs, "complete", len(jobs), 0)
+
+
+def daily(
+    db: sqlite3.Connection, companies: list[Company], settings: Settings, offline: bool
+) -> tuple[str, int]:
+    mode = "rescore" if offline else "daily"
+    with db:
+        companies = registry.register(db, companies)
+    if not companies:
+        raise ValueError("No active public boards.")
+    scope = hashlib.sha256(
+        repr((mode, settings.signature, companies)).encode()
+    ).hexdigest()
+    prior = db.execute("""SELECT r.id,r.started,c.signature FROM runs r JOIN checkpoints c ON c.run=r.id
+        WHERE r.digest IS NULL ORDER BY r.id DESC LIMIT 1""").fetchone()
+    run: int | None = None
+    started = storage.now()
+    done: set[tuple[str, str]] = set()
+    if prior:
+        if prior["signature"] == scope:
+            run, started = prior["id"], prior["started"]
+            done.update(
+                tuple(r)
+                for r in db.execute(
+                    "SELECT source,board FROM checkpoints WHERE run=?", (run,)
+                )
+            )
+        else:
+            with db:
+                # Preserve the committed observations and pending digest across a scope change.
+                previous = db.execute(
+                    "SELECT mode FROM runs WHERE id=?", (prior["id"],)
+                ).fetchone()[0]
+                count = db.execute(
+                    "SELECT count(*) FROM checkpoints WHERE run=?", (prior["id"],)
+                ).fetchone()[0]
+                partial, _ = digest_for_run(
+                    db, prior["id"], previous, prior["started"], count
+                )
+                db.execute(
+                    "UPDATE runs SET digest=?, incomplete=1 WHERE id=?",
+                    (
+                        "Interrupted before configuration or mode changed. Completed boards only.\n"
+                        + partial,
+                        prior["id"],
+                    ),
+                )
+                print(
+                    f"Previous partial digest saved to run #{prior['id']}.",
+                    file=sys.stderr,
+                )
+    remaining = [c for c in companies if (c.provider, c.board_id) not in done]
+    clock = time.monotonic()
+    for position, (company, feed) in enumerate(batches(db, remaining, offline), 1):
+        if sys.stderr.isatty():
+            print(
+                f"[{position + len(done)}/{len(companies)}] {company.name} ({time.monotonic() - clock:.1f}s)",
+                file=sys.stderr,
+            )
+        counts: Counter[str] = Counter()
+        updates: list[str] = []
+        entries = []
+        jobs, warning, scan_values = scan(company, feed, counts)
+        prepared = []
+        for job in jobs:
+            old = storage.find(db, job)
+            digest = storage.fingerprint(job)
+            needs_score = (
+                offline
+                or old is None
+                or digest != old["content_hash"]
+                or settings.signature != old["settings"]
+                or old["misses"] >= 2
+            )
+            evidence = tags(job) if needs_score else {}
+            prepared.append(
+                (
+                    job,
+                    old,
+                    digest,
+                    settings.assess(job, evidence) if needs_score else None,
+                    evidence,
+                )
+            )
+        with db:
+            if run is None:
+                run = db.execute(
+                    "INSERT INTO runs(started,mode) VALUES(?,?)", (started, mode)
+                ).lastrowid
+                assert run is not None
+            if not offline:
+                db.execute(
+                    "INSERT INTO scans VALUES(?,?,?,?,?,?,?)",
+                    (run, company.provider, company.board_id, *scan_values),
+                )
+            for job, old, digest, row, evidence in prepared:
+                key, event = storage.record(
+                    db, run, job, old, row, settings.signature, digest, offline=offline
+                )
+                counts[event] += 1
+                if row is None:
+                    continue
+                registry.observe(
+                    db,
+                    key,
+                    job,
+                    evidence,
+                    old["last_seen"] if offline and old else storage.now(),
+                )
+                if old and (
+                    old["feedback"] != "unseen" or old["application"] != "none"
+                ):
+                    counts["tracked"] += 1
+                    if (
+                        event in ("changed", "reopened")
+                        and old["feedback"] != "dismissed"
+                    ):
+                        updates.append(
+                            f"#{key} [{event}] {job.company} | {job.title} | {old['feedback']} | {old['application']}"
+                        )
+                    continue
+                if row.queue == "audit":
+                    continue
+                if (
+                    not offline
+                    and event == "rescored"
+                    and old
+                    and old["queue"] == row.queue
+                ):
+                    continue
+                entries.append(
+                    (
+                        row.queue,
+                        -(row.priority.value or 0),
+                        technical_order(job, row.fit),
+                        key,
+                        event,
+                        [
+                            f"#{key} [{event}] {job.company} | {job.title} | {job.location or 'Location unspecified'}",
+                            f"  Fit {row.fit.score} | priority {row.priority.value} | authorization {row.priority.authorization.status}",
+                            f"  Geography ×{row.priority.geo.factor:g} — {row.priority.geo.reason}",
+                            f"  {row.reason}",
+                            f"  {job.url}",
+                        ],
+                    )
+                )
+            if not offline and not warning:
+                counts["possibly closed"] += storage.missing(
+                    db, run, company.provider, company.board_id
+                )
+            db.execute(
+                "INSERT INTO checkpoints VALUES(?,?,?,?,?)",
+                (
+                    run,
+                    scope,
+                    company.provider,
+                    company.board_id,
+                    json.dumps([counts, warning, updates, entries]),
+                ),
+            )
+    assert run is not None
+    with db:
+        return digest_for_run(db, run, mode, started, len(companies))
+
+
+def digest_for_run(
+    db: sqlite3.Connection, run: int, mode: str, started: str, total: int
+) -> tuple[str, int]:
+    counts: Counter[str] = Counter()
+    alerts = []
+    updates = []
+    candidates = []
+    for record in db.execute(
+        "SELECT summary FROM checkpoints WHERE run=? ORDER BY source,board", (run,)
+    ):
+        stats, warning, changes, batch = json.loads(record[0])
+        counts.update(stats)
+        if warning:
+            alerts.append(warning)
+        updates.extend(changes)
+        candidates.extend(batch)
+    groups, links = registry.link(db)
+    blocked = {
+        groups[r[0]]
+        for r in db.execute(
+            "SELECT id FROM jobs WHERE feedback!='unseen' OR application!='none'"
+        )
+        if r[0] in groups
+    }
+    known = {
+        groups[r[0]]
+        for r in db.execute(
+            """SELECT id FROM jobs WHERE misses=0 AND queue!='audit'
+        AND NOT EXISTS(SELECT 1 FROM events WHERE job=jobs.id AND run=?)""",
+            (run,),
+        )
+        if r[0] in groups
+    }
+    selected: dict[str, list[list[str]]] = {"priority": [], "review": []}
+    for queue, _, _, key, event, content in sorted(candidates):
+        group = groups[key]
+        if group in blocked or (mode == "daily" and event == "new" and group in known):
+            continue
+        blocked.add(group)
+        selected[queue].append(content)
+    lines = [
+        f"Job Scout | {mode} #{run} | {started} | fit-v3",
+        f"Boards {total} | incomplete {len(alerts)}",
+        " | ".join(
+            f"{key} {counts[key]}"
+            for key in (
+                "new",
+                "changed",
+                "reopened",
+                "unchanged",
+                "rescored",
+                "possibly closed",
+                "duplicate rows",
+                "tracked",
+            )
+        ),
+    ]
+    for queue, title in (
+        ("priority", "Priority applications"),
+        ("review", "Worth reviewing"),
+    ):
+        lines.append(f"\n{title} ({len(selected[queue])})")
+        for content in selected[queue]:
+            lines.extend(content)
+    if updates:
+        lines.extend(["\nChanges to tracked jobs", *updates])
+    if links:
+        lines.append("\nPossible cross-provider duplicates by verified key (local IDs)")
+        lines.extend(sorted(links))
+    if alerts:
+        lines.extend(["\nIncomplete boards — missing postings left unchanged", *alerts])
+    text = "\n".join(lines)
+    db.execute(
+        "UPDATE runs SET digest=?,incomplete=? WHERE id=?", (text, len(alerts), run)
+    )
+    db.execute("DELETE FROM checkpoints WHERE run=?", (run,))
+    return text, int(bool(alerts))
+
+
+def history(db: sqlite3.Connection, args: argparse.Namespace) -> str:
+    if args.id is None:
+        rows = db.execute("SELECT * FROM jobs ORDER BY id")
+        return (
+            "\n".join(
+                describe(r)
+                for r in rows
+                if (
+                    not args.tracked
+                    or r["feedback"] != "unseen"
+                    or r["application"] != "none"
+                )
+                and (not args.queue or args.queue == r["queue"])
+            )
+            or "No matching postings."
+        )
+    row = db.execute("SELECT * FROM jobs WHERE id=?", (args.id,)).fetchone()
+    if not row:
+        raise ValueError("Unknown local posting ID.")
+    job = storage.restore(row["posting"])
+    evidence = json.loads(row["assessment"])
+    lines = [
+        describe(row),
+        job.url,
+        f"First seen {row['first_seen']} | last seen {row['last_seen']}",
+        evidence["reason"],
+        f"Career stage: {evidence['priority']['level']['reason']}",
+        f"Geography: {evidence['priority']['geo']['reason']}",
+        f"Fit {evidence['fit']['score']} | priority {evidence['priority']['value']}",
+    ]
+    for event in db.execute("SELECT * FROM events WHERE job=? ORDER BY id", (args.id,)):
+        previous = storage.restore(event["snapshot"]).title if event["snapshot"] else ""
+        lines.append(
+            f"{event['at']} | {event['kind']} | {previous} {event['note'] or ''}".rstrip()
+        )
+    if args.details:
+        lines.extend(
+            [job.description or "", json.dumps(evidence, indent=2, ensure_ascii=False)]
+        )
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="python -m job_scout")
+    commands = parser.add_subparsers(dest="command", required=True)
+    search = commands.add_parser("daily", help="Scan once and display a local digest")
+    for name in ("config", "profile", "search"):
+        search.add_argument(
+            "--" + name, type=Path, default=Path("private") / (name + ".toml")
+        )
+    search.add_argument("--priority", type=Path)
+    mode = search.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--rescore", action="store_true", help="Reassess cached active jobs offline"
+    )
+    mode.add_argument(
+        "--last", action="store_true", help="Replay last live digest offline"
+    )
+    commands.add_parser("registry", help="List local source health").add_argument(
+        "--coverage", action="store_true"
+    )
+    track = commands.add_parser(
+        "track", help="Record local feedback or application progress"
+    )
+    track.add_argument("id", type=int)
+    track.add_argument("--feedback", choices=storage.FEEDBACK)
+    track.add_argument("--application", choices=storage.APPLICATION)
+    track.add_argument("--note")
+    log = commands.add_parser("history", help="Inspect stored jobs or one posting")
+    log.add_argument("id", type=int, nargs="?")
+    log.add_argument("--tracked", action="store_true")
+    log.add_argument("--queue", choices=("priority", "review", "audit"))
+    log.add_argument("--details", action="store_true")
+    args = parser.parse_args(argv)
+    status = 0
+    try:
+        if args.command == "daily" and not args.last:
+            companies = load_companies(args.config)
+            settings = load_settings(args)
+            with storage.database(create=not args.rescore) as db:
+                output, status = daily(db, companies, settings, args.rescore)
+        else:
+            with storage.database() as db:
+                if args.command == "registry" and args.coverage:
+                    output = registry.coverage(db)
+                elif args.command == "registry":
+                    output = "\n".join(
+                        f"{r['official_name']} | {r['source']}/{r['board']} | {r['status']} {r['access']} | {r['latest']} | last complete {r['last_success']} | incomplete {r['failures']} | {r['careers_url'] or 'unverified'}"
+                        for r in db.execute(
+                            "SELECT * FROM health ORDER BY official_name"
+                        )
+                    )
+                elif args.command == "daily":
+                    row = db.execute(
+                        "SELECT digest,incomplete FROM runs WHERE mode='daily' AND digest IS NOT NULL ORDER BY id DESC LIMIT 1"
+                    ).fetchone()
+                    if not row:
+                        raise ValueError("No completed daily run.")
+                    output, status = row[0], int(bool(row[1]))
+                else:
+                    if args.command == "track":
+                        storage.track(
+                            db, args.id, args.feedback, args.application, args.note
+                        )
+                        args.details = False
+                    output = history(db, args)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        parser.error(str(exc))
+    print("".join(c for c in output if c.isprintable() or c == "\n"))
+    return status

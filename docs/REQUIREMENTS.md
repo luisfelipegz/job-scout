@@ -116,6 +116,8 @@ Use a dedicated private Google spreadsheet for discovered opportunities. Export 
 | Local .env and credentials/ | Environment variables, credential files and Sheets tokens |
 | Hosted execution | GitHub Actions secrets for credentials and private configuration access, with minimal permissions |
 
+Local feedback and manual application status changes stay in the private database. Job Scout does not submit applications or synchronize an external tracker.
+
 Keep public examples independently usable with synthetic fixtures. Never commit private inputs or expose them in logs, test snapshots, artifacts or model prompts. Minimize retained source content and document retention and deletion procedures before enabling a provider.
 
 Verify each source's terms, permitted use, attribution and rate limits before live retrieval. Use bounded timeouts, limited retries with backoff, provider retry guidance and request pacing. Stop on access denial. Never bypass access controls.

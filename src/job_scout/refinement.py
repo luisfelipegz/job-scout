@@ -11,6 +11,7 @@ from job_scout.preferences import Search
 from job_scout.priority import Policy, Signal, prioritize, seniority
 from job_scout.profile import Profile
 from job_scout.ranking import Fit
+from job_scout.recruitment import recruitment, senior_scope
 from job_scout.technical import technical
 from job_scout.views import Opportunity
 
@@ -133,6 +134,12 @@ def refined_fit(job: JobPosting, profile: Profile, search: Search) -> Fit:
 
 def career_stage(job: JobPosting, profile: Profile, policy: Policy) -> Signal:
     """Inspect explicit commercial constraints before accepting degree pathways."""
+    if senior_scope(job):
+        return Signal(
+            "no",
+            policy.excessive,
+            "Advanced research agenda ownership and mentoring responsibilities",
+        )
     text = re.sub(r"ph\.d\.?", "phd", (job.description or "").lower())
     # A disjunction permits academic work, but does not prove the number of years.
     text = re.sub(
@@ -300,6 +307,9 @@ def refine(
 ) -> Opportunity:
     original = prioritize(job, fit, profile, search.constraints, policy)
     level = career_stage(job, profile, policy)
+    cohort = recruitment(job, policy, search.exclude_student_only)
+    if cohort and (cohort.state == "no" or level.state != "no"):
+        level = cohort
     auth = authorization(job, original.authorization, search)
     gaps = [
         g for g in fit.components["experience"].unknown if g.startswith("critical:")

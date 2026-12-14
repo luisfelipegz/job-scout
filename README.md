@@ -1,6 +1,6 @@
 # Job Scout
 
-Job Scout lists public openings from Greenhouse, Lever and Ashby boards in the terminal. It converts job descriptions to plain text and reports incomplete feeds. Version 0.4.0 supports optional explainable technical-fit ranking and offline evaluation. Without a profile, jobs stay in provider order.
+Job Scout lists public openings from Greenhouse, Lever and Ashby boards in the terminal. It converts job descriptions to plain text and reports incomplete feeds. Version 0.5.0 adds a manual local daily search, SQLite history and application tracking. Without a profile, jobs stay in provider order.
 
 ## Local setup
 
@@ -14,6 +14,17 @@ python -m job_scout --help
 ```
 
 On Windows use `.venv\Scripts\Activate.ps1` in PowerShell to activate the environment. For a runtime-only installation use `python -m pip install -e .`. The editable install makes subsequent source edits available immediately.
+
+## Daily pilot
+
+With your three private configuration files in place, run from the repository root.
+
+```sh
+python -m job_scout daily
+python -m job_scout daily --last
+```
+
+The first command retrieves enabled boards, updates private SQLite history and prints both fit-v3 queues. The second replays the most recent live digest offline. See the [pilot guide and fictional digest](docs/DAILY.md) for setup, tracking, backups and failure handling.
 
 ## Configure companies
 
@@ -58,7 +69,7 @@ Review each employer's terms and provider documentation before running. Use perm
 | [Lever](https://github.com/lever/postings-api) | jobs.lever.co | Global API only. Request 100 jobs at a time using skip and limit. Stop on a short page. A repeated page or the 100-page safety cap flags an incomplete result. Creation time is not a publication date. |
 | [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) | jobs.ashbyhq.com | One board request. Exclude unlisted roles before counting. Require explicit listing status and use the last published timestamp when supplied. |
 
-No universal read quota is assumed. Requests run sequentially with one second between boards and pages and a ten-second timeout per network operation. Retry once for transport failures, HTTP 429 and selected server errors. Honor numeric Retry-After delays up to ten seconds and stop for longer, date-based or invalid instructions. Stop on access denial. Observe provider limits before rerunning.
+No universal read quota is assumed. The standalone search runs sequentially with one second between boards and pages and a ten-second timeout per network operation. The daily pilot uses [bounded provider concurrency and resumable board checkpoints](docs/DAILY.md#discovery-and-source-monitoring). Standalone searches retry once for transport failures, HTTP 429 and selected server errors. Honor numeric Retry-After delays up to ten seconds and stop for longer, date-based or invalid instructions. Stop on access denial. Observe provider limits before rerunning.
 
 Job data stays in memory until exit. Avoid saving terminal output to shared logs. Delete saved copies when no longer needed. Keep private preferences and records under `private/`, credentials in `credentials/` and future secrets in environment variables or GitHub Actions secrets.
 
@@ -179,7 +190,7 @@ python -m job_scout --config private/config.toml --search private/search.toml \
 | unsuitable | Technically relevant rows outside the shortlist, with search and suitability explanations |
 | audit | All valid postings in retrieval order, including unscored and rejected rows |
 
-Use `--priority examples/priority.example.toml` to specify the defaults explicitly. Copy the example to an ignored file under `private/` for overrides. The policy models an early-career US search. Set `research_years` only if verified. The professional, advanced responsibility and leadership thresholds are soft preferences, independent of hard search constraints. A title alone can trigger review. Explicit doctoral pathways can support a positive assessment. Numeric requirements with unclear experience type stay open for review.
+Use `--priority examples/priority.example.toml` to specify the defaults explicitly. Copy the example to an ignored file under `private/` for overrides. The policy models an early-career US search. For profiles in the project’s `private/` folder, daily and live ranked views automatically load a sibling `priority.toml` unless an explicit policy is supplied. See [configurable metro tiers](docs/DAILY.md#optional-local-geography-policy). Set `research_years` only if verified. The professional, advanced responsibility and leadership thresholds are soft preferences, independent of hard search constraints. A title alone can trigger review. Explicit doctoral pathways can support a positive assessment. Numeric requirements with unclear experience type stay open for review.
 
 Application priority multiplies fit by geographic, seniority and work-authorization factors. By default US locations receive 1, known international locations 0.10 and uncertain locations 0.40. Remote work needs explicit US location evidence. Geography uses a limited English-language location vocabulary. Excessive responsibility receives 0.15 and ambiguous experience 0.70. Unknown work authorization receives 0.85 and remains reviewable. Explicit ineligibility blocks the shortlist. The default cutoffs are 45 technical and 25 application points. Review the individual signals before applying. Existing search filters still govern the application view, including any explicit title exclusions. Search eligibility can include additional hard constraints beyond the separate authorization signal.
 

@@ -13,7 +13,7 @@ from job_scout.eligibility import Status
 from job_scout.filtering import Decision, evaluate
 from job_scout.models import JobPosting
 from job_scout.preferences import Search, load_search
-from job_scout.priority import Policy, load_policy, prioritize
+from job_scout.priority import local_policy, prioritize
 from job_scout.profile import load_profile
 from job_scout.providers import PROVIDERS
 from job_scout.providers.common import failure
@@ -112,7 +112,15 @@ def show_ranked(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="List public job boards.")
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] in ("daily", "history", "track", "registry"):
+        from job_scout.daily import main as pilot
+
+        return pilot(arguments)
+    parser = argparse.ArgumentParser(
+        description="List public job boards.",
+        epilog="Local commands: daily, history, track, registry. Use COMMAND --help for options.",
+    )
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument(
         "--search", type=Path, help="Private TOML search and eligibility rules"
@@ -160,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.borderline and not args.search:
         parser.error("--borderline requires --search with target categories")
     try:
-        policy = load_policy(args.priority) if args.priority else Policy()
+        policy = local_policy(args.priority, args.profile)
         companies = load_companies(args.config)
         search = load_search(args.search) if args.search else None
         if args.borderline and (not search or not search.categories):

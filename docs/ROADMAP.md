@@ -1,6 +1,6 @@
 # Job Scout roadmap
 
-**Status** — Phase 4 implemented locally, pending review. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
+**Status** — Phase 5 implemented locally, pending review and a live pilot. Versions are proposed milestones. See [requirements](REQUIREMENTS.md) for the acceptance criteria behind each FR identifier.
 
 Each phase builds on the preceding one. Phase 5 completes the local MVP. Sheets and scheduled runs remain optional. Before closing a phase, update usage documentation, add automated tests for new behavior, run the relevant suite and record limitations. Keep default tests offline and free of credentials.
 
@@ -68,7 +68,7 @@ See the [evaluation guide](EVALUATION.md) for the synthetic benchmark and the se
 - [x] Add evidence-based specialization checks and separate priority and review queues in fit-v3.
 - [x] Replay both inspected samples as development diagnostics.
 
-Proposed Phase 5 pilot: run locally once daily for seven days. Store private posting IDs and change history, preserve decisions and handle incomplete boards without false closures. Review new priority jobs and a small selection of unresolved cases. Track duplicates, retrieval failures, useful leads and review time. Defer external integrations and automated applications.
+The proposed Phase 5 pilot will run locally once daily for seven days. Store private posting IDs and change history, preserve decisions and handle incomplete boards without false closures. Review new priority jobs and a small selection of unresolved cases. Track duplicates, retrieval failures, useful leads and review time. Defer external integrations and automated applications.
 
 **Exit check** — A documented offline run reproduces the same scores, ordering and metrics. Review the largest ranking errors and record the baseline's limitations.
 
@@ -76,10 +76,17 @@ Proposed Phase 5 pilot: run locally once daily for seven days. Store private pos
 
 Covers FR-011, FR-012 and FR-016.
 
-- [ ] Define the storage interface, SQLite schema, unique keys, migrations and transaction boundaries.
-- [ ] Track first and last observation, content changes, possible closure and reappearance.
-- [ ] Preserve history on partial scans and rescore stored jobs after preferences change.
-- [ ] Test interrupted writes, restart, repeated retrieval and distinct jobs sharing a title.
+- [x] Define the storage interface, SQLite schema, unique keys, migrations and transaction boundaries.
+- [x] Track first and last observation, content changes, possible closure and reappearance.
+- [x] Preserve history on partial scans and rescore stored jobs after preferences change.
+- [x] Test interrupted writes, restart, repeated retrieval and distinct jobs sharing a title.
+
+- [x] Add private feedback, application status history and a [manual daily digest](DAILY.md).
+- [x] V-E0 adds eight overlapping discovery areas and audits category-only exclusions independently of fit-v3.
+- [x] V-E1 adds a persistent registry, source health, paced retrieval, resumable board checkpoints and reversible cross-source links.
+- [ ] V-E2 requires review before adding 40 verified employers. Reserve five distinct primary employers per area, with overlapping secondary tags. Verify official links, ownership, retrieval permissions, sample completeness and deduplication before enabling each board.
+- [ ] Measure coverage, failures and incremental relevant opportunities before growing to 300 and later 500+ employers. Require explicit access and retention policies for future general and specialist search services.
+- [ ] Run a seven-day local pilot after review.
 
 **Exit check** — Run the local pipeline twice against the same fixtures across separate processes. The second run adds no duplicates. A changed job retains its original discovery date and a failed scan closes nothing.
 

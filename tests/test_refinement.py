@@ -215,3 +215,66 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str], view: str) -> N
     out = capsys.readouterr().out
     assert "fit-v3" in out
     assert ("Unsure" in out) == (view != "priority")
+
+
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("Graduating between December 2028 and August 2029.", "audit"),
+        ("Graduation date: 2028 or earlier.", "priority"),
+        ("Graduating between Sep. 2028 – Jul. 2029.", "audit"),
+        ("Graduating between December 2023 and August 2024.", "review"),
+        (
+            "Requirements: Currently pursuing a Bachelor’s or Ph.D. with expected graduation by Summer 2029.",
+            "audit",
+        ),
+        ("What you'll need to succeed Pursuing a graduate degree (MSc, PhD).", "audit"),
+        ("Currently enrolled in an MS or PhD program.", "audit"),
+        ("Requirements: Must return to school after the program.", "audit"),
+        ("Graduate studies preferred. Degree completed by 2029.", "priority"),
+        ("Mentor students pursuing a graduate degree.", "priority"),
+        (
+            "Currently pursuing a degree in science or recent graduates welcome.",
+            "priority",
+        ),
+        (
+            "Degree completed to start full time in February or August 2029, or currently in a postdoctoral position.",
+            "review",
+        ),
+    ],
+)
+def test_cohort_rules(description: str, expected: str) -> None:
+    job = replace(JOB, description=BODY + description)
+    search = replace(S, exclude_student_only=True)
+    fit = refined_fit(job, P, search)
+    row = refine(
+        job, evaluate(job, search), fit, P, search, replace(POL, graduation_year=2024)
+    )
+    assert row.queue == expected
+    assert row.fit == fit
+    assert row.priority.authorization.status == Status.UNKNOWN
+
+
+def test_missing_cohort_facts() -> None:
+    assert result("Graduating between December 2028 and July 2029.").queue == "review"
+    assert result("Currently pursuing a graduate degree.").queue == "review"
+
+
+def test_senior_research_scope() -> None:
+    job = replace(JOB, title="ML Research Scientist (Senior / Staff / Principal)")
+    assert (
+        result(
+            "Lead critical research initiatives. Mentor and guide other researchers.",
+            job,
+        ).queue
+        == "audit"
+    )
+    assert (
+        result("PhD research qualifies. Mentor other researchers.", job).queue
+        != "audit"
+    )
+    assert (
+        result("Lead critical research initiatives. Mentoring optional.", job).queue
+        != "audit"
+    )
+    assert result("Doctoral research qualifies.", job).queue == "priority"

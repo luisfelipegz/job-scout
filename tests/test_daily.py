@@ -1,0 +1,291 @@
+"""Daily pilot tests. All fixtures, databases and feedback are fictional."""
+
+import json
+import sqlite3
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from job_scout.__main__ import main
+from job_scout.models import FetchResult, JobPosting
+from job_scout.providers import PROVIDERS
+from job_scout.storage import DATABASE, database
+
+ROOT = Path(__file__).parents[1]
+BODY = "PhD. Research in machine learning, optimization, data analysis. Python, SQL, NumPy and PyTorch."
+ONE = JobPosting(
+    "lever",
+    "acme",
+    "1",
+    "Acme",
+    "Research Scientist",
+    "https://example.org/1",
+    "Boston, MA",
+    BODY,
+)
+TWO = replace(
+    ONE,
+    job_id="2",
+    url="https://example.org/2",
+    description=BODY + " 2 years of research experience.",
+)
+CONFIG = '[[companies]]\nname="Acme"\nboard_id="acme"\nprovider="lever"\n'
+
+
+def feed(*jobs: JobPosting) -> FetchResult:
+    return FetchResult(jobs, "complete", len(jobs), 0)
+
+
+@pytest.fixture(autouse=True)
+def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("private").mkdir()
+    Path("private/config.toml").write_text(CONFIG)
+    Path("private/search.toml").write_text("[search]")
+    Path("private/profile.toml").write_text(
+        (ROOT / "examples/profile.example.toml").read_text()
+    )
+    monkeypatch.setattr("job_scout.daily.time.sleep", lambda _: None)
+
+
+def run(result: FetchResult, code: int = 0) -> None:
+    with patch.dict(PROVIDERS, {"lever": lambda *_: result}):
+        assert main(["daily"]) == code
+
+
+def test_restart_across_processes() -> None:
+    script = f"""
+from job_scout.__main__ import main
+from job_scout.providers import PROVIDERS
+from job_scout.models import FetchResult,JobPosting
+PROVIDERS["lever"]=lambda *_:{feed(ONE, TWO, ONE)!r}
+raise SystemExit(main(['daily']))
+"""
+
+    def invoke() -> str:
+        return subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=True
+        ).stdout
+
+    first = invoke()
+    assert "Priority applications (1)" in first and "Worth reviewing (1)" in first
+    assert "new 2" in first and "duplicate rows 1" in first
+    second = invoke()
+    assert "unchanged 2" in second and "#1 [" not in second and "#2 [" not in second
+    with database() as db:
+        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    if sys.platform != "win32":
+        assert DATABASE.stat().st_mode & 0o077 == 0
+
+
+def test_changes_tracking_and_replay(capsys: pytest.CaptureFixture[str]) -> None:
+    run(feed(ONE, TWO))
+    initial = capsys.readouterr().out
+    assert main(["daily", "--last"]) == 0
+    assert capsys.readouterr().out == initial
+    assert (
+        main(["track", "1", "--feedback", "interested", "--note", "Discuss research"])
+        == 0
+    )
+    assert main(["track", "1", "--application", "applied"]) == 0
+    assert main(["track", "2", "--feedback", "dismissed"]) == 0
+    capsys.readouterr()
+    run(
+        feed(
+            replace(ONE, title="Applied Scientist"),
+            replace(TWO, title="Senior Research Scientist"),
+        )
+    )
+    output = capsys.readouterr().out
+    assert (
+        "changed 2" in output and "tracked 2" in output and "#2 [changed]" not in output
+    )
+    assert "Changes to tracked jobs" in output and "#1 [changed]" in output
+    assert main(["history", "1", "--details"]) == 0
+    out = capsys.readouterr().out
+    assert all(
+        x in out
+        for x in [
+            "Discuss research",
+            "Research Scientist",
+            "Applied Scientist",
+            "applied",
+            "fit-v3",
+        ]
+    )
+    assert main(["track", "1", "--application", "interview"]) == 0
+    assert main(["history", "--tracked"]) == 0
+    assert "dismissed" in capsys.readouterr().out
+    with database() as db:
+        r = db.execute("SELECT * FROM jobs WHERE id=1").fetchone()
+        assert r["first_seen"] <= r["last_seen"] and r["feedback"] == "interested"
+        assert r["application"] == "interview"
+        assert [
+            x[0] for x in db.execute("SELECT kind FROM events WHERE job=1 ORDER BY id")
+        ] == ["new", "interested", "applied", "changed", "interview"]
+
+
+def test_no_false_closures(capsys: pytest.CaptureFixture[str]) -> None:
+    run(feed(ONE))
+    run(feed())
+    run(FetchResult((TWO,), "partial", 2, 1, ("Bad row",)), 1)
+    run(FetchResult((), "failed", 0, 0, ("HTTP 429",)), 1)
+    run(feed(replace(TWO, job_id="")), 1)
+    run(feed(TWO, replace(TWO, title="Conflict")), 1)
+    with database() as db:
+        assert [
+            tuple(r) for r in db.execute("SELECT id,misses FROM jobs ORDER BY id")
+        ] == [(1, 1), (2, 0)]
+    run(feed(TWO))
+    assert "possibly closed 1" in capsys.readouterr().out
+    run(feed(ONE, TWO))
+    assert "[reopened]" in capsys.readouterr().out
+    with database() as db:
+        assert db.execute("SELECT max(misses) FROM jobs").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 2
+
+
+def test_multi_board_and_canonical_urls(capsys: pytest.CaptureFixture[str]) -> None:
+    run(feed(ONE))
+    other = replace(ONE, source="ashby", url=ONE.url + "?utm_source=other")
+    cfg = Path("private/config.toml")
+    cfg.write_text(CONFIG + CONFIG.replace("lever", "ashby"))
+    with patch.dict(
+        PROVIDERS, {"lever": lambda *_: feed(ONE), "ashby": lambda *_: feed(other)}
+    ):
+        assert main(["daily"]) == 0
+    assert "Possible cross-provider duplicates" in capsys.readouterr().out
+    with patch.dict(
+        PROVIDERS,
+        {
+            "lever": lambda *_: 1 / 0,
+            "ashby": lambda *_: feed(replace(other, title="Junior Scientist")),
+        },
+    ):
+        assert main(["daily"]) == 1
+    assert "changed 1" in capsys.readouterr().out
+    cfg.write_text(CONFIG.replace("lever", "ashby"))
+    with patch.dict(PROVIDERS, {"ashby": lambda *_: feed()}):
+        assert main(["daily"]) == 0
+    with database() as db:
+        assert (
+            db.execute("SELECT misses FROM jobs WHERE source='lever'").fetchone()[0]
+            == 0
+        )
+
+
+def test_rescore_and_metadata(capsys: pytest.CaptureFixture[str]) -> None:
+    run(feed(ONE))
+    run(
+        feed(
+            replace(
+                ONE, updated_at=datetime.now(UTC), url=ONE.url + "?utm_medium=email"
+            )
+        )
+    )
+    assert "unchanged 1" in capsys.readouterr().out
+    Path("private/search.toml").write_text('[search]\nexclude_titles=["scientist"]')
+    with patch.dict(PROVIDERS, {"lever": lambda *_: pytest.fail("network")}):
+        assert main(["daily", "--rescore"]) == 0
+        assert main(["history", "--queue", "audit"]) == 0
+    assert "rescored 1" in capsys.readouterr().out
+    with database() as db:
+        r = db.execute("SELECT * FROM jobs").fetchone()
+        assert r["queue"] == "audit" and r["seen_run"] == 2
+        assert json.loads(r["assessment"])["fit"]["version"] == "fit-v3"
+    Path("private/search.toml").write_text("[search]")
+    run(feed(ONE))
+    assert "[rescored]" in capsys.readouterr().out
+
+
+def test_interrupt_rolls_back_entire_scan() -> None:
+    run(feed(ONE))
+    from job_scout.storage import record
+
+    with (
+        patch(
+            "job_scout.storage.record",
+            side_effect=[(1, "unchanged"), KeyboardInterrupt()],
+        ),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        run(feed(ONE, TWO))
+    with (
+        patch("job_scout.storage.record", wraps=record),
+        patch("job_scout.storage.missing", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        run(feed(TWO))
+    with database() as db:
+        assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 1
+
+
+def test_refuse_unknown_database() -> None:
+    with sqlite3.connect(DATABASE) as db:
+        db.execute("PRAGMA user_version=99")
+    DATABASE.chmod(0o600)
+    with pytest.raises(ValueError, match="Unsupported"), database(create=True):
+        pass
+    assert DATABASE.exists()
+
+
+def test_history_never_bootstraps() -> None:
+    with pytest.raises(SystemExit):
+        main(["history"])
+    assert not DATABASE.exists()
+
+
+def test_snapshot_and_first_seen(capsys: pytest.CaptureFixture[str]) -> None:
+    with patch("job_scout.storage.now", return_value="2026-01-01T12:00:00+00:00"):
+        run(feed(ONE))
+    capsys.readouterr()
+    with patch("job_scout.storage.now", return_value="2026-01-02T12:00:00+00:00"):
+        run(feed(replace(ONE, description=BODY + " 2 years of research experience.")))
+    out = capsys.readouterr().out
+    assert "Worth reviewing (1)" in out and "#1 [changed]" in out
+    with database() as db:
+        job = db.execute("SELECT * FROM jobs").fetchone()
+        assert job["first_seen"].startswith("2026-01-01")
+        assert job["last_seen"].startswith("2026-01-02")
+        snapshots = [
+            json.loads(row[0])
+            for row in db.execute("SELECT snapshot FROM events ORDER BY id")
+        ]
+        assert (
+            snapshots[0]["description"] == BODY and snapshots[1]["description"] != BODY
+        )
+
+
+def test_database_privacy_and_corruption() -> None:
+    DATABASE.write_bytes(b"broken database file")
+    DATABASE.chmod(0o600)
+    with pytest.raises(sqlite3.DatabaseError), database(create=True):
+        pass
+    assert DATABASE.read_bytes() == b"broken database file"
+    if sys.platform != "win32":
+        DATABASE.chmod(0o644)
+        with pytest.raises(ValueError, match="permissions"), database():
+            pass
+
+
+def test_audit_retained_and_tracking_errors(capsys: pytest.CaptureFixture[str]) -> None:
+    run(feed(replace(ONE, location="Munich")))
+    assert "Priority applications (0)" in capsys.readouterr().out
+    assert main(["history", "--queue", "audit"]) == 0
+    assert "Munich" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["track", "77", "--feedback", "revisit"])
+    with pytest.raises(SystemExit):
+        main(["track", "1"])
+    with database() as db:
+        assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 1

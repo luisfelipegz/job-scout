@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from job_scout.eligibility import Assessment, Status, assess
+from job_scout.locations import Geography, location_tier, parse_geography
 from job_scout.models import JobPosting
 from job_scout.preferences import Constraints
 from job_scout.profile import Profile
@@ -27,6 +28,8 @@ class Policy:
     advanced_threshold: int = 6
     research_years: int | None = None
     strong_score: float = 70
+    graduation_year: int | None = None
+    geography: Geography | None = None
 
 
 def load_policy(path: Path) -> Policy:
@@ -35,19 +38,39 @@ def load_policy(path: Path) -> Policy:
             data = tomllib.load(stream)
     except (OSError, ValueError):
         raise ValueError("Cannot read priority TOML.") from None
-    if set(data) != {"priority"} or not isinstance(data["priority"], dict):
+    if (
+        set(data) - {"priority", "geography"}
+        or "priority" not in data
+        or not isinstance(data["priority"], dict)
+    ):
         raise ValueError("Expected [priority].")
     for key, value in data["priority"].items():
-        if key not in Policy.__dataclass_fields__:
+        if key == "geography" or key not in Policy.__dataclass_fields__:
             raise ValueError("Unknown priority option.")
-        if key.endswith(("_threshold", "_years")):
+        if key == "graduation_year":
+            if type(value) is not int or not 1900 <= value <= 2100:
+                raise ValueError("Expected a four-digit graduation year.")
+        elif key.endswith(("_threshold", "_years")):
             if type(value) is not int or value < 0:
                 raise ValueError("Expected nonnegative integer years.")
         elif type(value) not in (float, int) or not 0 <= value <= (
             100 if key in ("relevant_score", "minimum_priority", "strong_score") else 1
         ):
             raise ValueError("Invalid priority threshold or multiplier.")
-    return Policy(**data["priority"])
+    return Policy(
+        **data["priority"],
+        geography=parse_geography(data) if "geography" in data else None,
+    )
+
+
+def local_policy(explicit: Path | None, profile: Path | None) -> Policy:
+    if explicit:
+        return load_policy(explicit)
+    if profile and profile.parent.resolve() == Path("private").resolve():
+        path = profile.with_name("priority.toml")
+        if path.is_file():
+            return load_policy(path)
+    return Policy()
 
 
 @dataclass(frozen=True)
@@ -64,6 +87,11 @@ _COUNTRY = r"\b(?:united states|u\.?s\.?(?:a\.?)?)\b"
 
 
 def geography(job: JobPosting, p: Policy) -> Signal:
+    if p.geography is not None:
+        tier, factor, reason = location_tier(job, p.geography)
+        if tier == "foreign":
+            return Signal("no", p.international, reason)
+        return Signal(tier, p.unclear_location if tier == "review" else factor, reason)
     loc = job.location or ""
     states = "Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington State|Wisconsin|Wyoming"
     if re.search(r"\b(?:" + states + r")\b", loc, re.IGNORECASE):

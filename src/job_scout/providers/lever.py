@@ -71,7 +71,12 @@ def fetch_jobs(company: Company, client: httpx.Client) -> FetchResult:
                 raise FetchError("Repeated page.")
             rows.extend(batch)
             if len(batch) < PAGE_SIZE:
-                return normalize_rows(rows, company, _normalize)
+                result = normalize_rows(rows, company, _normalize)
+                if page and len({j.job_id for j in result.jobs}) != len(result.jobs):
+                    return normalize_rows(
+                        rows, company, _normalize, "Overlapping pages."
+                    )
+                return result
         raise FetchError("Pagination limit reached.")
     except FetchError as exc:
         if not rows:

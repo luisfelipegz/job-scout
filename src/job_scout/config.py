@@ -15,9 +15,13 @@ class Company:
     name: str
     board_id: str
     provider: str = "greenhouse"
+    aliases: tuple[str, ...] = ()
+    areas: tuple[str, ...] = ()
 
 
 def load_companies(path: Path) -> list[Company]:
+    from job_scout.discovery import AREAS
+
     try:
         with path.open("rb") as file:
             data = tomllib.load(file)
@@ -37,6 +41,8 @@ def load_companies(path: Path) -> list[Company]:
             "board_id",
             "provider",
             "enabled",
+            "aliases",
+            "areas",
         }:
             raise ConfigError(f"Invalid company table #{i}.")
         name, board, provider = (
@@ -60,8 +66,26 @@ def load_companies(path: Path) -> list[Company]:
         if (provider, board) in seen:
             raise ConfigError(f"Duplicate board in company #{i}.")
         seen.add((provider, board))
+        aliases = row.get("aliases", [])
+        areas = row.get("areas", [])
+        if not isinstance(aliases, list) or not all(
+            isinstance(v, str) and v.strip() and v.isprintable() for v in aliases
+        ):
+            raise ConfigError(f"Invalid aliases in company #{i}.")
+        if not isinstance(areas, list) or not all(
+            isinstance(v, str) and v in AREAS for v in areas
+        ):
+            raise ConfigError(f"Invalid discovery areas in company #{i}.")
         if enabled:
-            companies.append(Company(name.strip(), board, provider))
+            companies.append(
+                Company(
+                    name.strip(),
+                    board,
+                    provider,
+                    tuple(a.strip() for a in aliases),
+                    tuple(areas),
+                )
+            )
     if not companies:
         raise ConfigError("Enable at least one company.")
     return companies

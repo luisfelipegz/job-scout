@@ -40,6 +40,7 @@ def _normalize(row: object, company: Company) -> JobPosting | None:
         job_id=str(post_id),
         company=company.name,
         title=title,
+        requisition_id=text(row.get("requisition_id")),
         url=url,
         location=text(location.get("name")) if isinstance(location, dict) else None,
         department=", ".join(names) or None,

@@ -1,3 +1,4 @@
+import random
 import re
 import time
 from collections.abc import Callable
@@ -108,16 +109,22 @@ class FetchError(Exception):
     """Safe message suitable for the run summary."""
 
 
+class DailyClient(httpx.Client):
+    """Paced daily client with one additional transient retry."""
+
+
 def request(
     client: httpx.Client, url: str, params: dict[str, str] | None = None
 ) -> object:
-    for attempt in range(2):
+    attempts = 3 if isinstance(client, DailyClient) else 2
+    for attempt in range(attempts):
+        backoff = 2**attempt + random.uniform(0, 0.25)
         try:
             response = client.get(url, params=params, timeout=10.0)
         except httpx.RequestError:
-            if attempt:
+            if attempt + 1 == attempts:
                 raise FetchError("Network request failed.")
-            time.sleep(1)
+            time.sleep(backoff)
             continue
         status = response.status_code
         if status == 200:
@@ -126,13 +133,13 @@ def request(
             except (ValueError, RecursionError):
                 raise FetchError("Invalid JSON response.")
             return payload
-        if status not in {429, 500, 502, 503, 504} or attempt:
+        if status not in {429, 500, 502, 503, 504} or attempt + 1 == attempts:
             raise FetchError(f"HTTP {status}.")
         delay = response.headers.get("Retry-After", "1")
         # Defer to a later manual run for long or date-based retry instructions.
         if not re.fullmatch(r"[0-9]{1,2}", delay) or int(delay) > 10:
             raise FetchError(f"HTTP {status}. Retry deferred.")
-        time.sleep(max(1, int(delay)))
+        time.sleep(max(backoff, int(delay)))
     raise AssertionError("Unreachable")
 
 
