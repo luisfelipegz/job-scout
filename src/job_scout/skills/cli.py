@@ -183,11 +183,15 @@ def explain(posts: list[Posting], skill: str, limit: int) -> str:
 def main(argv: Sequence[str]) -> int:
     from . import review
 
+    if argv and argv[0] == "calibration-queue":
+        from .calibration_queue import main as calibration_queue
+
+        return calibration_queue(argv[1:])
     if argv and argv[0] in review.COMMANDS:
         return review.main(argv)
     parser = argparse.ArgumentParser(
         prog="python -m job_scout skills",
-        epilog="Inventory commands: " + ", ".join(review.COMMANDS),
+        epilog="Inventory commands: calibration-queue, " + ", ".join(review.COMMANDS),
     )
     cmds = parser.add_subparsers(dest="cmd", required=True)
     cmds.add_parser("report", help="Print full private Markdown report")

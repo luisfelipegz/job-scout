@@ -168,3 +168,14 @@ def test_top(sample: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert first == capsys.readouterr().out
     assert main(args[:2]) == 0
     assert "selected 5" in capsys.readouterr().out
+
+
+def test_calibration_cli(sample: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    original = sample.read_bytes()
+    args = ["skills", "calibration-queue", "--category", "physics"]
+    assert main(args) == 0
+    first = capsys.readouterr().out
+    assert "julia | unknown | unknown" in first
+    assert main(args) == 0
+    assert first == capsys.readouterr().out
+    assert sample.read_bytes() == original

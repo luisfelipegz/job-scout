@@ -89,8 +89,17 @@ def modifiers(part: str, start: int, term: str) -> tuple[str | None, str | None]
     # A following flattened bullet can start with "Experience developing ...".
     if before and before["mode"]:
         after = None
-    levels = set()
-    dimensions = set()
+    prefix = part[:start]
+    levels: set[str] = set()
+    if re.search(r"\bexpert (?:in|with) $", prefix, re.IGNORECASE):
+        levels.add("expert")
+    dimensions: set[str] = set()
+    if re.search(
+        r"\b(?:ability to (?:use|program in)|hands[- ]on (?:work|expertise) (?:with|in)) $",
+        prefix,
+        re.IGNORECASE,
+    ):
+        dimensions.add("practical")
     for m in (before, after):
         if not m:
             continue
@@ -111,7 +120,7 @@ AMBIGUOUS = re.compile(
     r"\btransformers\b|" + cleanup.COMPOSITE_PATTERN.pattern, re.IGNORECASE
 )
 ML = re.compile(
-    r"\b(?:neural|deep learning|attention mechanisms?|self[- ]supervised|language models?|nlp|llms?|vision transformers|transformers for (?:text|vision)|machine learning)\b",
+    r"\b(?:neural|deep learning|attention mechanisms?|self[- ]supervised|language models?|nlp|llms?|autoregressive sequence models|autoregressive VLA transformers|mixture of experts \(moe\) transformers|vision transformers|transformers for (?:text|vision)|machine learning)\b",
     re.IGNORECASE,
 )
 
@@ -180,8 +189,39 @@ def requirements(job_id: int, body: str, known: dict[str, Rating]) -> list[Requi
             for _, other, _, other_part, pos in observed
         ):
             continue
+        suffix = part[start + len(e.term) :]
+        if skill == "aws" and re.match(
+            r"\s+(?:schedules?|shifts?)\b", suffix, re.IGNORECASE
+        ):
+            continue
+        if re.match(
+            r"\s*For [^,]+, we must\b", part, re.IGNORECASE
+        ) and start < part.index(","):
+            continue
         mode, level = modifiers(part, start, e.term)
         importance = "unspecified" if e.kind == "requested" else e.kind
+        # Flattened example lists and preference markers can precede an unrelated "must".
+        if (
+            re.match(
+                r"[^()\n.;]{0,40}\) (?:is |are )?(?:highly )?desired\b",
+                suffix,
+                re.IGNORECASE,
+            )
+            and "(" in part[:start]
+        ):
+            importance = "preferred"
+            source += " / desired list"
+        elif (
+            importance == "required"
+            and ")" in suffix
+            and re.search(
+                r"\(e\.g\.,? [^()]{0,100}" + re.escape(e.term) + r"(?!\w)",
+                e.excerpt,
+                re.IGNORECASE,
+            )
+        ):
+            importance = "unspecified"
+            source += " / example only"
         value = None
         if skill is None or skill in taxonomy.UNCLEAR:
             skill = None

@@ -222,3 +222,20 @@ Evidence-only runs use explicit levels. Exploratory runs fill missing thresholds
 A technical improvement means one or more gap-to-satisfied transitions, including preferred and unspecified qualifications. Distinct jobs, changed findings and newly accessible findings are separate counts. Remaining gaps and unresolved counts cover the entire selected population. Blocked and contextual breakdowns within a scenario describe affected jobs. Missing evidence can coexist with a barrier. Unknown eligibility never establishes a restriction.
 
 Coverage groups missing ratings by canonical skill, counting each posting once even when the dimension is unclear. Practical and theoretical counts use only identified dimensions. An explicit comparison missing a rating is the narrowest information gap. Contextual mappings require verification. Unresolved aliases remain in the baseline without attribution. These counts describe information needs and cannot establish a learning need.
+
+## VI-C.4 — Assessment coverage and evidence quality
+
+```bash
+python -m job_scout skills calibration-queue
+python -m job_scout skills calibration-queue --top 20
+python -m job_scout skills calibration-queue --category ml --tier strong
+python -m job_scout skills edit --help
+```
+
+The queue reads the active canonical portfolio and confirmed inventory. It displays one competency by default. The first example favors a direct, required match in a strong or relevant posting. Decide for yourself whether to assess either dimension. Only the separate edit command saves changes. Use `skills edit "SKILL ID" --current LEVEL --theory LEVEL --confirm` with your own values, omitting any dimension you do not want to assess.
+
+A known dimension must have unknown proficiency to enter the queue. Ambiguous wording qualifies when at least one dimension remains unknown. Ratings never transfer between skills. The queue excludes archived, unresolved and unregistered skills. Counts use distinct posting IDs per column and may overlap. The relevant column includes strong fit. Broad includes domains and subdomains.
+
+Sort descending by direct required postings within relevant or strong fit, direct relevant or strong postings, direct preferred postings, all direct postings, then total postings. Specific skills precede broad domains on ties, followed by canonical ID. Direct counts omit contextual transformer mappings and possible overlap with a narrower descendant in the same excerpt. Shared excerpts are a proximity heuristic. An independent direct mention elsewhere can still count. This ordering measures assessment coverage, without estimating the return on learning a skill.
+
+Accessibility alone recognizes explicit expert wording and practical use phrases, checks example lists and desired lists, and filters misleading schedule and company-context language. ML architecture cues can resolve some transformer references with medium confidence. Original VI-A demand extraction remains unchanged. Missing thresholds, generic knowledge, years and ambiguous alternatives cannot establish an exact proficiency requirement. Flattened descriptions can still lose list boundaries. Preserve these uncertainties in sensitivity analyses.
