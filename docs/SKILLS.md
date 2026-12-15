@@ -10,6 +10,7 @@ The long-term question is which skills would improve realistic opportunities for
 |VI-B implemented|Separate document evidence, estimates and user assessments using CVs, research, profile and inventory edits|Trace every inference to evidence. Missing CV keywords cannot establish missing competence. Distinguish communication gaps from learning needs.|
 |VI-C.1 experimental|Inspect explicit job requirements against confirmed practical and theoretical ratings|Check evidence and unresolved constraints before considering simulations.|
 |VI-C.2 experimental|Simulate one or more proficiency changes while holding unrelated barriers fixed|Show changed and unchanged opportunities. Technical-fit scores are not calibrated hiring probabilities.|
+|VI-C.3 experimental|Replay independent changes across a filtered portfolio|Separate observed and assumption-sensitive effects, preserve unresolved barriers.|
 |VI-D proposed after C|Compare complementary skill combinations under time budgets|Use uncertain learning-time estimates conditional on prior experience and test sensitivity to ranges.|
 |VI-E proposed after D|Compare recommendations with feedback and sufficient application outcomes before workflow integration|Account for selection bias in observational outcomes. Require separate review before retraining or changing production.|
 
@@ -199,3 +200,25 @@ The engine extracts the stored posting once. It holds requirements, saved constr
 An assumption takes an importance (required, preferred or unspecified), dimension and level from basic through expert. It fills only missing thresholds for matching resolved requirements with clear dimensions. Both sides of the exploratory comparison use the same rules. Rerun with a different assumed level to check sensitivity. An exploratory gap depends on that hypothesis. No seniority, title or taxonomy relationship supplies a threshold.
 
 Newly satisfied counts include only gap-to-satisfied transitions, separated by importance. Preferred improvements affect competitiveness only. Other requirements and eligibility conflicts can remain. Coverage refers only to extracted required and unspecified comparisons. These results do not predict hiring outcomes. Nothing is saved or sent to Sheets.
+
+## VI-C.3 — Portfolio analysis
+
+Use the most recent completed daily snapshot and current confirmed inventory. Run from the project root.
+
+```bash
+python -m job_scout accessibility opportunities --top 5
+python -m job_scout accessibility opportunities --category quantitative --tier strong
+python -m job_scout accessibility opportunities --skill sql --dimension practical --to working
+python -m job_scout accessibility opportunities --cap advanced --assume preferred practical basic
+python -m job_scout accessibility opportunities --json > private/opportunities.json
+```
+
+JSON includes private assessments and excerpts. Store it privately. The command never saves a scenario. A completed latest daily run is required. Only active public sources are included. The default active population has zero missed sightings. Use `--status missed` for missed rows or `--status all` for both, preferring active copies. A missed sighting does not prove closure. Canonical groups use the same representative as market demand and union their category tags. Exclusions record the first failed filter. Other filters include exact official `--employer`, `--queue`, and saved authorization `--eligibility`. Fit tiers use the local strong and relevant cutoffs on stored fit-v3 scores. Relevant excludes strong in the tier filter. Overlapping categories need not add to population size.
+
+Each scenario independently raises one confirmed dimension one step up to the cap. Use `--to` to compare a fixed higher level instead. The full JSON records all eligible scenarios, even zero gains. `--top` only limits displayed rows. Each job is extracted once. Only scenarios touching a resolved dimension replay the VI-C.2 comparator. Match a closed ID ending in Rn to the nth requirement in the corresponding jobs entry, starting at one. The saved job hash, run ID, mappings, excerpts and scenario values identify the evidence used.
+
+Evidence-only runs use explicit levels. Exploratory runs fill missing thresholds separately with basic, working and advanced. Repeated `--assume IMPORTANCE DIMENSION LEVEL` overrides those cells across all three runs. The assumed subset counts only closures that depended on imputed thresholds. The exploratory totals include any explicit closures. Explicit support is independent of sensitivity. Identical nonempty sets of affected postings under all three assumptions are consistent, differing sets are sensitive, and three empty sets are unsupported. These are scenario comparisons, not probabilities.
+
+A technical improvement means one or more gap-to-satisfied transitions, including preferred and unspecified qualifications. Distinct jobs, changed findings and newly accessible findings are separate counts. Remaining gaps and unresolved counts cover the entire selected population. Blocked and contextual breakdowns within a scenario describe affected jobs. Missing evidence can coexist with a barrier. Unknown eligibility never establishes a restriction.
+
+Coverage groups missing ratings by canonical skill, counting each posting once even when the dimension is unclear. Practical and theoretical counts use only identified dimensions. An explicit comparison missing a rating is the narrowest information gap. Contextual mappings require verification. Unresolved aliases remain in the baseline without attribution. These counts describe information needs and cannot establish a learning need.

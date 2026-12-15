@@ -48,6 +48,18 @@ class Snapshot:
     posts: list[Posting]
 
 
+def representative(jobs: dict[int, JobPosting]) -> int:
+    """Prefer usable, longer descriptions and break ties by stable ID."""
+    return max(
+        jobs,
+        key=lambda i: (
+            quality(jobs[i].description) == "usable",
+            len(jobs[i].description or ""),
+            -i,
+        ),
+    )
+
+
 def snapshot(db: sqlite3.Connection, settings: daily.Settings) -> Snapshot:
     run = db.execute(
         "SELECT id,started,incomplete FROM runs WHERE mode='daily' ORDER BY id DESC LIMIT 1"
@@ -85,14 +97,7 @@ def snapshot(db: sqlite3.Connection, settings: daily.Settings) -> Snapshot:
     for group, ids in active.items():
         jobs = {k: storage.restore(rows[k]["posting"]) for k in ids}
         # Never borrow evidence from an inactive row or count location copies twice.
-        k = max(
-            ids,
-            key=lambda i: (
-                quality(jobs[i].description) == "usable",
-                len(jobs[i].description or ""),
-                -i,
-            ),
-        )
+        k = representative(jobs)
         job = jobs[k]
         actionable = False
         if group in recommended:

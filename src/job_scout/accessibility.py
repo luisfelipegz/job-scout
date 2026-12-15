@@ -272,7 +272,9 @@ def constraints(body: str, assessment: dict[str, Any]) -> list[Constraint]:
     return list(dict.fromkeys(result))
 
 
-def analyze(db: sqlite3.Connection, job_id: int) -> Analysis:
+def analyze(
+    db: sqlite3.Connection, job_id: int, *, known: dict[str, Rating] | None = None
+) -> Analysis:
     row = db.execute(
         "SELECT posting,assessment FROM jobs WHERE id=?", (job_id,)
     ).fetchone()
@@ -283,7 +285,7 @@ def analyze(db: sqlite3.Connection, job_id: int) -> Analysis:
         raise ValueError("Granular inventory required")
     job = storage.restore(row["posting"])
     body = job.description or ""
-    skills = requirements(job_id, body, ratings(db))
+    skills = requirements(job_id, body, ratings(db) if known is None else known)
     checks = constraints(body, json.loads(row["assessment"]))
     return summarize(job_id, job.company, job.title, quality(body), skills, checks)
 
@@ -353,13 +355,17 @@ def render(a: Analysis) -> str:
 
 
 def main(argv: Sequence[str]) -> int:
+    if argv and argv[0] == "opportunities":
+        from .portfolio import main as opportunities
+
+        return opportunities(argv[1:])
     if argv and argv[0] == "simulate":
         from .simulation import main as simulate
 
         return simulate(argv[1:])
     parser = argparse.ArgumentParser(
         prog="job_scout accessibility",
-        epilog="For scenarios use accessibility simulate --help",
+        epilog="See accessibility simulate --help or accessibility opportunities --help",
     )
     parser.add_argument("action", choices=["analyze"])
     parser.add_argument("--job-id", type=int, required=True)
