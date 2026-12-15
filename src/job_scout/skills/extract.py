@@ -240,7 +240,11 @@ def strength(part: str, start: int, end: int, section: str) -> str:
 
 
 def extract(
-    body: str, *, matcher: re.Pattern[str] = MATCH, lookup: dict[str, str] | None = None
+    body: str,
+    *,
+    matcher: re.Pattern[str] = MATCH,
+    lookup: dict[str, str] | None = None,
+    excluded: tuple[tuple[int, int], ...] = (),
 ) -> dict[str, Evidence]:
     found: dict[str, Evidence] = {}
     if not body:
@@ -268,6 +272,8 @@ def extract(
             part = body[offset:limit]
             for hit in matcher.finditer(part):
                 start, end = hit.span()
+                if excluded and any(a <= offset + start < b for a, b in excluded):
+                    continue
                 near = part[max(0, start - 50) : end + 50]
                 skill = (
                     identify(hit[0], near)

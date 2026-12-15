@@ -13,6 +13,7 @@ from typing import Any
 from job_scout import storage
 from job_scout.profile import LEVEL, Profile
 
+from . import cleanup
 from . import taxonomy as tax
 from .extract import FAMILY, INDEX, MATCH, VERSION, identify, key
 from .market import Snapshot
@@ -197,6 +198,10 @@ def edit(
 ) -> None:
     skill = resolve(db, term)
     old = row(db, skill)
+    if skill in cleanup.archived(db):
+        raise ValueError(
+            cleanup.DISPOSITIONS[skill] + ". Edit the canonical skill directly."
+        )
     if (
         current is not None
         and current not in LEVELS
@@ -329,6 +334,11 @@ def candidates(
                 if m := re.search(
                     r"(?<!\w)" + re.escape(name) + r"(?!\w)", line, re.IGNORECASE
                 ):
+                    if k == cleanup.CLOUD and any(
+                        a.start() <= m.start() < a.end()
+                        for a in cleanup.COMPOSITE_PATTERN.finditer(line)
+                    ):
+                        continue
                     hits[k] = m.start()
             for skill, pos in hits.items():
                 c = result.setdefault(
@@ -395,6 +405,12 @@ def market_counts(s: Snapshot) -> dict[str, dict[str, Counts]]:
     return data
 
 
+def encode_counts(counts: dict[str, Counts]) -> str:
+    return json.dumps(
+        {a: {**vars(n), "levels": dict(n.levels)} for a, n in counts.items()}
+    )
+
+
 def refresh(
     db: sqlite3.Connection,
     profile: Profile,
@@ -423,6 +439,8 @@ def refresh(
     people = candidates(
         profile, cvs, extra + [r["name"] for r in existing if r["custom"]]
     )
+    for r in existing:
+        people.setdefault(r["id"], Candidate(r["name"], r["family"]))
     if granular:
         for k in tax.SPECIAL:
             people.setdefault(k, Candidate(k, "Specialization"))
@@ -450,6 +468,10 @@ def refresh(
             ):
                 if k not in blocked:
                     post.evidence[k] = e
+            if post.quality == "usable":
+                for k, e in cleanup.direct(post.job.description or "").items():
+                    if k in people and k not in blocked:
+                        post.evidence[k] = e
             for k, e in post.evidence.items():
                 if e.kind != "context" and len(examples.setdefault(k, [])) < 3:
                     examples[k].append(dict(job=post.id, **vars(e)))
@@ -458,17 +480,12 @@ def refresh(
             "UPDATE skill_overlay SET examples=? WHERE skill=?",
             [(json.dumps(items), k) for k, items in examples.items()],
         )
-    for r in existing:
-        people.setdefault(r["id"], Candidate(r["name"], r["family"]))
     counts = market_counts(s)
     for skill, c in people.items():
         if skill in blocked:
             continue
         old = row(db, skill)
-        demand = {
-            a: {**vars(n), "levels": dict(n.levels)}
-            for a, n in counts.get(skill, {}).items()
-        }
+        demand = encode_counts(counts.get(skill, {}))
         db.execute(
             """INSERT INTO skill_inventory(id,name,family,custom,evidence,demand,inferred,confidence)
         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET evidence=excluded.evidence,
@@ -479,7 +496,7 @@ def refresh(
                 c.family,
                 skill not in FAMILY and skill not in tax.SPECIAL,
                 json.dumps(c.evidence),
-                json.dumps(demand),
+                demand,
                 c.inferred,
                 c.confidence,
             ),

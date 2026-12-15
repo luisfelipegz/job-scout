@@ -422,3 +422,105 @@ def test_granular_rollback_and_custom_hold(profile: Profile) -> None:
         assert inv.row(db, "geant4")["current_level"] is None
         with pytest.raises(ValueError, match="confirmed theory"):
             inv.edit(db, "geant4", theory="working")
+
+
+def test_calibration_cleanup(
+    profile: Profile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+
+    from job_scout.skills import cleanup
+
+    body = "Required: feature engineering, cloud computing. Preferred: transformer models and transformers. Feature engineering is required."
+    m = market()
+    post = m.posts[0]
+    post.job = replace(post.job, description=body)
+    post.evidence = extract(body)
+    profile = replace(profile, experience=("transformers",))
+    cvs = {"sample": "Built distributed/cloud computing pipelines."}
+    with inv.connection(write=True, init=True, granular=True) as db:
+        inv.refresh(db, profile, cvs, [cleanup.COMPOSITE], m)
+        inv.add(db, "Feature Engineering", "EXACT_FAMILY_NAME")
+        inv.add(db, "Cloud Computing", "Infrastructure")
+        for name, v in [
+            (cleanup.FEATURE, "working"),
+            (cleanup.CLOUD, "none"),
+            ("distributed computing", "basic"),
+            (cleanup.MODELS, "working"),
+        ]:
+            inv.edit(db, name, v, "advanced", "keep me", True, theory=v)
+        for name in cleanup.DISPOSITIONS:
+            db.execute(
+                "UPDATE skill_overlay SET ambiguous=1,legacy=1 WHERE skill=?", (name,)
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO skill_overlay(skill,version,legacy,ambiguous) VALUES(?,'granular-1',1,1)",
+                (name,),
+            )
+        original = {
+            r["id"]: dict(r) for r in db.execute("select * from skill_inventory")
+        }
+        assert original[cleanup.COMPOSITE]["inferred"] == "working"
+        history = list(db.execute("select * from skill_history order by seq"))
+        cleanup.repair(db, m)
+        assert cleanup.TRANSFORMERS not in cleanup.archived(db)
+        cleanup.repair(db, m, verified_ml=True)
+        n = db.total_changes
+        cleanup.repair(db, m, verified_ml=True)
+        assert db.total_changes == n
+        assert (
+            list(db.execute("select * from skill_history order by seq"))[: len(history)]
+            == history
+        )
+        assert (
+            inv.row(db, cleanup.FEATURE)["family"]
+            == FAMILY[cleanup.MODELS]
+            == "ML methods"
+        )
+        assert (
+            db.execute(
+                "select count(*) from skill_inventory where family='EXACT_FAMILY_NAME'"
+            ).fetchone()[0]
+            == 0
+        )
+        for name, r in original.items():
+            updated = inv.row(db, name)
+            assert {k for k in r if r[k] != updated[k]} <= (
+                {"family", "demand"}
+                if name in (cleanup.FEATURE, cleanup.CLOUD)
+                else set()
+            )
+        for name in cleanup.DISPOSITIONS:
+            with pytest.raises(ValueError, match="canonical"):
+                inv.edit(db, name, "expert", confirm=True)
+        inv.refresh(db, profile, cvs, [], m)
+        rows = {r["id"]: r for r in entries(db)}
+        assert not set(rows).intersection(cleanup.DISPOSITIONS)
+        assert rows[cleanup.CLOUD]["cv"] == "absent"
+        assert rows[cleanup.CLOUD]["level"] == rows[cleanup.CLOUD]["theory"] == "none"
+        assert (
+            rows["distributed computing"]["level"]
+            == rows["distributed computing"]["theory"]
+            == "basic"
+        )
+        for name in (cleanup.FEATURE, cleanup.MODELS):
+            assert rows[name]["level"] == rows[name]["theory"] == "working"
+            assert rows[name]["counts"]["total"] == 1
+        assert rows["docker"]["level"] == "unknown"
+    assert main(["skills", "profile", "--search", "transformers", "--json"]) == 0
+    (result,) = json.loads(capsys.readouterr().out)
+    assert result["id"] == cleanup.MODELS
+
+
+def test_direct_inventory_phrases() -> None:
+    from job_scout.skills.cleanup import direct
+
+    assert not direct(
+        "Required: distributed/cloud computing. AWS or Azure. Transformers."
+    )
+    assert direct("Preferred: cloud computing.")["cloud computing"].kind == "preferred"
+    assert (
+        direct("Required: feature engineering.")["feature engineering"].kind
+        == "required"
+    )
+    assert "transformer models" not in extract("Experience with power transformers.")

@@ -11,6 +11,7 @@ from typing import Any
 from job_scout.discovery import AREAS
 from job_scout.profile import LEVEL, load_profile
 
+from . import cleanup
 from . import inventory as inv
 from . import taxonomy as tax
 from .extract import INDEX, key
@@ -167,7 +168,10 @@ def granular_report(rows: list[Row]) -> str:
 def entries(db: sqlite3.Connection, area: str = "all") -> list[Row]:
     cvs = json.loads(db.execute("SELECT cvs FROM skill_meta").fetchone()[0])
     rows = []
+    inactive = cleanup.archived(db)
     for raw in db.execute("SELECT * FROM skill_inventory ORDER BY id"):
+        if raw["id"] in inactive:
+            continue
         r = dict(raw)
         evidence = json.loads(r["evidence"])
         documents = {
@@ -477,6 +481,7 @@ def main(argv: Sequence[str]) -> int:
                     print(report(db, args.granular))
                     return 0
                 rows = entries(db, getattr(args, "category", None) or "all")
+                archived = cleanup.archived(db)
             if args.domain:
                 nodes = tax.domain(args.domain)
                 rows = [r for r in rows if r["id"] in nodes]
@@ -497,6 +502,8 @@ def main(argv: Sequence[str]) -> int:
                 parser.error("--top must be positive")
             if args.search:
                 term = inv.canonical(args.search)
+                if term == cleanup.TRANSFORMERS and term in archived:
+                    term = cleanup.MODELS
                 rows = [
                     r
                     for r in rows
