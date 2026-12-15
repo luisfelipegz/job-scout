@@ -1,6 +1,7 @@
 """One strongest, traceable observation per posting and concept."""
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from job_scout.ranking import ALIASES
@@ -247,8 +248,26 @@ def extract(
     excluded: tuple[tuple[int, int], ...] = (),
 ) -> dict[str, Evidence]:
     found: dict[str, Evidence] = {}
+    for skill, evidence, _, _ in mentions(
+        body, matcher=matcher, lookup=lookup, excluded=excluded
+    ):
+        if skill not in found or STRENGTH.index(found[skill].kind) < STRENGTH.index(
+            evidence.kind
+        ):
+            found[skill] = evidence
+    return found
+
+
+def mentions(
+    body: str,
+    *,
+    matcher: re.Pattern[str] = MATCH,
+    lookup: dict[str, str] | None = None,
+    excluded: tuple[tuple[int, int], ...] = (),
+) -> Iterator[tuple[str, Evidence, str, int]]:
+    """Yield observations with their local clause and term offset before reduction."""
     if not body:
-        return found
+        return
     section = ""
     offset = 0
     for header in [*HEAD.finditer(body), None]:
@@ -283,24 +302,24 @@ def extract(
                 if not skill:
                     continue
                 kind = strength(part, start, end, section)
-                if skill in found and STRENGTH.index(
-                    found[skill].kind
-                ) >= STRENGTH.index(kind):
-                    continue
                 excerpt = body[max(0, offset + start - 100) : offset + end + 80]
-                found[skill] = Evidence(
-                    hit[0],
-                    excerpt,
-                    kind,
-                    "high"
-                    if kind in ("required", "preferred")
-                    else "medium"
-                    if kind == "requested"
-                    else "low",
+                yield (
+                    skill,
+                    Evidence(
+                        hit[0],
+                        excerpt,
+                        kind,
+                        "high"
+                        if kind in ("required", "preferred")
+                        else "medium"
+                        if kind == "requested"
+                        else "low",
+                    ),
+                    part,
+                    start,
                 )
             if split:
                 offset = split.end()
         if header:
             section = header.lastgroup or ""
             offset = header.end()
-    return found

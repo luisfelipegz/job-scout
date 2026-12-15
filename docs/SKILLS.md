@@ -8,7 +8,8 @@ The long-term question is which skills would improve realistic opportunities for
 |---|---|---|
 |VI-A implemented|Offline extraction, normalized demand, eight overlapping categories, breadth, concentration and evidence|Repeatable read-only reports, tested classifications, real excerpt checks and known error modes documented|
 |VI-B implemented|Separate document evidence, estimates and user assessments using CVs, research, profile and inventory edits|Trace every inference to evidence. Missing CV keywords cannot establish missing competence. Distinguish communication gaps from learning needs.|
-|VI-C proposed after B|Change one supported skill at a time while holding unrelated barriers fixed|Show changed and unchanged opportunities. Technical-fit scores are not calibrated hiring probabilities.|
+|VI-C.1 experimental|Inspect explicit job requirements against confirmed practical and theoretical ratings|Check evidence and unresolved constraints before considering simulations.|
+|VI-C.2 experimental|Simulate one or more proficiency changes while holding unrelated barriers fixed|Show changed and unchanged opportunities. Technical-fit scores are not calibrated hiring probabilities.|
 |VI-D proposed after C|Compare complementary skill combinations under time budgets|Use uncertain learning-time estimates conditional on prior experience and test sensitivity to ranges.|
 |VI-E proposed after D|Compare recommendations with feedback and sufficient application outcomes before workflow integration|Account for selection bias in observational outcomes. Require separate review before retraining or changing production.|
 
@@ -155,3 +156,46 @@ python -m job_scout skills edit geant4 --theory basic --theory-target working --
 The last example leaves the practical value and target unchanged. An explicit unknown still blocks automatic replacement. Notes are shared by the competency.
 
 Before VI-C, check the useful high-demand practical ratings, resolve ambiguous labels where evidence permits and inspect job-specific alternatives. This graph is selective, coverage depends on literal wording, and relevance of transferable experience remains uncertain. No automatic transfer weighting, hiring probabilities, opportunity simulations or learning optimization are included.
+
+## VI-C.1 — Read-only accessibility baseline
+
+Run from the project root with the local environment activated. Substitute an existing Job Scout posting ID.
+
+```bash
+python -m job_scout accessibility analyze --job-id 123
+python -m job_scout accessibility analyze --job-id 123 --json
+```
+
+The command reads one stored posting, its saved eligibility checks and the current granular inventory in one read-only transaction. It does not check whether the posting is still open. Saved checks reflect the search settings at assessment time. Keep JSON private because it includes excerpts and personal ratings.
+
+The demand extractor exposes individual observations before the usual strongest-per-skill reduction. The analyzer uses the same taxonomy and direct inventory phrases, keeps the most specific overlapping phrase, and compares each competency separately by dimension and importance. Repetitions retain the highest explicit threshold within a group. Unqualified repeats add no dimension. A bare transformer reference needs local ML evidence. Composite, ambiguous and archived records cannot supply a rating. Parent and sibling skills supply no credit.
+
+Only a confirmed rating in the stated dimension can meet or fall short of a threshold. Hands-on work, programming experience and experience with a tool indicate practical use. Explicit theory wording indicates theoretical knowledge. Generic knowledge or proficiency alone leaves the dimension open. Only basic, working, advanced and expert wording supplies a threshold. Unknown ratings remain unknown. Preferred comparisons are shown separately and never block.
+
+Coverage counts comparisons possible among extracted required and unspecified items. It cannot measure missed requirements. Findings can coexist.
+
+- A required comparison below threshold yields a skill gap.
+- An explicit saved authorization or experience conflict yields a non-skill barrier. Career-stage heuristics and detected credential, experience and eligibility phrases only prompt review. Missing sponsorship information alone establishes no restriction.
+- Short, missing or potentially truncated text, zero core comparisons, unresolved core comparisons, unspecified importance or outstanding constraint reviews yield insufficient information.
+- Accessible on assessed requirements requires usable text, at least one required comparison, full core coverage and no other finding. It gives no assurance of eligibility or hiring outcomes.
+
+Flattened lists, unfamiliar terminology, compound alternatives and implied seniority may escape extraction or attach a modifier to the wrong skill. Consult the excerpts. No fit score enters the comparison and no simulation runs.
+
+## VI-C.2 — Read-only proficiency simulations
+
+Use a stored job ID and canonical inventory IDs. Quote names containing spaces. Repeat `--change` for multiple competencies or dimensions. Repeat `--assume` to model different missing thresholds within the same exploratory run.
+
+```bash
+python -m job_scout accessibility simulate --job-id 123 --change sql practical working
+python -m job_scout accessibility simulate --job-id 123 \
+  --change sql practical working --change sql theoretical advanced \
+  --assume required practical working --assume preferred theoretical basic --json
+```
+
+Changes take a skill ID, practical or theoretical dimension, and target level from none through expert. A duplicate change, downgrade, unknown target, ambiguous ID or archived ID is rejected. Equal levels are reported as unchanged. When the current level is unknown, a hypothetical value can illustrate a comparison, but improvement is indeterminate and cannot count as closing a known gap.
+
+The engine extracts the stored posting once. It holds requirements, saved constraints and all unrelated ratings fixed. The evidence-only result always uses the original thresholds. Each transition includes the original requirement, its excerpt, a posting-local ID, the comparison threshold and its source, both proficiency values and both statuses. IDs are stable for unchanged extraction and ordering. The nested requirement always describes the original evidence, even in exploratory JSON.
+
+An assumption takes an importance (required, preferred or unspecified), dimension and level from basic through expert. It fills only missing thresholds for matching resolved requirements with clear dimensions. Both sides of the exploratory comparison use the same rules. Rerun with a different assumed level to check sensitivity. An exploratory gap depends on that hypothesis. No seniority, title or taxonomy relationship supplies a threshold.
+
+Newly satisfied counts include only gap-to-satisfied transitions, separated by importance. Preferred improvements affect competitiveness only. Other requirements and eligibility conflicts can remain. Coverage refers only to extracted required and unspecified comparisons. These results do not predict hiring outcomes. Nothing is saved or sent to Sheets.

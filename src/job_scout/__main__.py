@@ -115,6 +115,10 @@ def show_ranked(
 
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] == "accessibility":
+        from job_scout.accessibility import main as accessibility
+
+        return accessibility(arguments[1:])
     if arguments and arguments[0] == "skills":
         from job_scout.skills.cli import main as skills
 
@@ -143,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         return pilot(arguments)
     parser = argparse.ArgumentParser(
         description="List public job boards.",
-        epilog="Local commands: daily, history, track, registry, sheets, eval, expand, skills, second-look. Use COMMAND --help for options.",
+        epilog="Local commands: daily, history, track, registry, sheets, eval, expand, skills, accessibility, second-look. Use COMMAND --help for options.",
     )
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument(
