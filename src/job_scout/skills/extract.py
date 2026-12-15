@@ -239,7 +239,9 @@ def strength(part: str, start: int, end: int, section: str) -> str:
     return "context"
 
 
-def extract(body: str) -> dict[str, Evidence]:
+def extract(
+    body: str, *, matcher: re.Pattern[str] = MATCH, lookup: dict[str, str] | None = None
+) -> dict[str, Evidence]:
     found: dict[str, Evidence] = {}
     if not body:
         return found
@@ -264,10 +266,14 @@ def extract(body: str) -> dict[str, Evidence]:
         for split in [*BREAK.finditer(body, offset, stop), None]:
             limit = split.start() if split else stop
             part = body[offset:limit]
-            for hit in MATCH.finditer(part):
+            for hit in matcher.finditer(part):
                 start, end = hit.span()
                 near = part[max(0, start - 50) : end + 50]
-                skill = identify(hit[0], near)
+                skill = (
+                    identify(hit[0], near)
+                    if lookup is None
+                    else lookup.get(key(hit[0]))
+                )
                 if not skill:
                     continue
                 kind = strength(part, start, end, section)

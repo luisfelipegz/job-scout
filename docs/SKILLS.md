@@ -96,3 +96,62 @@ Targets are optional and separate. Confirming copies the displayed estimate if n
 ### Gate for VI-C
 
 First verify a useful subset of high-demand current levels, confirm source coverage and check ambiguous requirements against original postings. Future analysis could read confirmed inventory snapshots and evaluate hypothetical changes offline while holding other constraints fixed. Keep unverified proficiency unknown, preserve fit-v3 and require separate approval. No automatic learning recommendations or retraining are implemented here.
+
+## VI-B.1 — Granular inventory design
+
+The VI-B inventory mixes domains (simulation, statistics), subdomains (deep learning), methods (graph neural networks), tools (PyTorch) and applications (options pricing). Combined labels such as distributed/cloud computing need clarification before splitting. A general rating cannot establish proficiency across incompatible implementations.
+
+The refinement uses a versioned overlay on demand-1 identifiers. Leave VI-A extraction and its CLI reproducible. Preserve every existing row and its history, goals, evidence and general assessment. Back up SQLite before an additive inventory migration. Store optional theory separately and record its changes through the same history mechanism. Store direct specialized evidence and ambiguous legacy mappings separately. No scoring or eligibility code consumes the overlay.
+
+A directed acyclic is_a graph supports multiple parents. A descendant can indicate exposure when a posting is broad. Exposure never fills a rating or satisfies a requirement. Tools, related methods and prerequisite knowledge only aid navigation. Use general assessments optionally and prioritize direct competency assessments in the editor.
+
+### Version and migration
+
+VI-B.1 is implemented as `granular-1` on inventory schema 2. The optional upgrade runs with `python -m job_scout skills refresh --granular`. Use the same private settings and text exports as VI-B. The first upgrade creates and checks a private `before-granular-*.sqlite3` backup and performs the additive schema change and refresh within one transaction. It leaves the main SQLite user version alone. Use ordinary `skills refresh` thereafter. Historical reports remain independent files. Keep them under their existing paths and use a new destination for VI-B.1 exports.
+
+Old practical levels, targets, notes, confirmations and timestamps remain attached to the same IDs. Domain and subdomain levels become optional general self-assessments. An unconfirmed estimate remains an estimate. The overlay marks broad legacy entries for clarification and holds ambiguous names such as "transformers" and "distributed/cloud computing" separately. A name collision with an existing private skill must be reviewed, never merged on the strength of a label. The existing history ledger retains pre-upgrade snapshots. Theory, its confirmation flag and its optional target live alongside practical fields. Theory is never inferred from a document or from practical ability. Replacing a confirmed rating requires explicit confirmation in that dimension. Historical evidence remains in the ledger when subsequent refreshes change it.
+
+### Understanding the graph
+
+A domain organizes a field, a subdomain narrows the field, a method describes a technique, a tool identifies an implementation environment and an application identifies a concrete use. Custom entries can remain independent. Technical families, discovery categories and taxonomy paths are separate filters.
+
+|Edge|Meaning|
+|---|---|
+|is_a|A more specific concept within a broader one. Multiple parents are allowed. Cycles are rejected.|
+|uses|A tool or application draws on another method or tool.|
+|applied_in|A method or tool can be used in a particular field.|
+|related_to|A connection worth inspecting without credit for equivalence.|
+|prerequisite_for|Foundational knowledge relevant to a later competency.|
+
+Only confirmed positive practical levels or strong CV evidence with a positive working estimate in a descendant can signal general exposure. The domain remains ambiguous, even when a general rating exists. A broad machine learning requirement does not resolve which model family is needed. A direct PyTorch request needs PyTorch evidence. A GEANT4 mention can be examined alongside particle transport, but unrelated pricing expertise cannot fulfill it. Training and deploying a model remain separate. Theory, exposure and adjacent competencies never populate another rating.
+
+The overlay reuses VI-A section parsing, direct phrase boundaries, confidence and requirement strength with a small additional vocabulary. It stores up to three representative non-context examples per entry with posting ID, term, excerpt and confidence. The base `skills demand`, `skills explain` and `skills report` commands retain demand-1 behavior. Inspect new terms through `skills profile --details`. A phrase can carry a general signal in the baseline and a specialized match in the overlay. Do not sum them to estimate unique postings. Rare methods can have zero current demand. CV mentions of new terms supply partial evidence only. No proficiency travels through an edge.
+
+### Review and export
+
+```bash
+python -m job_scout skills taxonomy
+python -m job_scout skills taxonomy --domain ml
+python -m job_scout skills taxonomy --domain simulation
+python -m job_scout skills profile --granular --legacy
+python -m job_scout skills profile --search geant4 --details
+python -m job_scout skills review --edit --domain ml --top 5
+python -m job_scout skills review --edit --theory --domain simulation --top 5
+python -m job_scout skills history geant4
+mkdir -p private/vi-b1
+(umask 077 && python -m job_scout skills gaps --granular --report > private/vi-b1/inventory.md)
+```
+
+Practical review is the default. Use `--theory` in review for a separate queue. Enter skips an unanswered theory question. Use `s` to skip and `q` to finish. Each edit saves immediately. Use `--search` for a specific skill or a general rating outside the default queue. `--legacy` includes unresolved mappings. The initial review order favors actionable demand and skips broad questions and entries without demand or evidence. Confirmed entries drop out of the corresponding queue. Use `--confirmed` to revisit them.
+
+For example, the following commands **write** individual assessments. Supply only your own ratings.
+
+```bash
+python -m job_scout skills edit "graph neural networks" --current advanced --confirm
+python -m job_scout skills edit "monte carlo option pricing" --current working --theory advanced --confirm
+python -m job_scout skills edit geant4 --theory basic --theory-target working --confirm
+```
+
+The last example leaves the practical value and target unchanged. An explicit unknown still blocks automatic replacement. Notes are shared by the competency.
+
+Before VI-C, check the useful high-demand practical ratings, resolve ambiguous labels where evidence permits and inspect job-specific alternatives. This graph is selective, coverage depends on literal wording, and relevance of transferable experience remains uncertain. No automatic transfer weighting, hiring probabilities, opportunity simulations or learning optimization are included.

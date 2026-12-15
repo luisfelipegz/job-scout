@@ -236,3 +236,189 @@ def test_taxonomy_collision(profile: Profile, monkeypatch: pytest.MonkeyPatch) -
         assert (
             inv.row(db, "widget")["confirmed"] and not inv.row(db, "widget")["custom"]
         )
+
+
+def test_granular_upgrade_and_history(profile: Profile) -> None:
+    initialize(profile)
+    with inv.connection(write=True) as db:
+        inv.edit(db, "machine learning", "advanced", "expert", "general", True)
+        inv.add(db, "Custom technique", "My methods")
+        inv.edit(db, "Custom technique", "basic", confirm=True)
+        before = [tuple(r) for r in db.execute("select * from skill_history")]
+        old = inv.row(db, "machine learning")
+    with inv.connection(write=True, granular=True) as db:
+        inv.refresh(
+            db,
+            profile,
+            {
+                "a": "Developed Python and SQL tools. Skills: torch.",
+                "b": "Skills: Python.",
+            },
+            [],
+            market(),
+        )
+        assert all(inv.row(db, "machine learning")[k] == v for k, v in old.items())
+        assert inv.row(db, "Custom technique".lower())["confirmed"]
+        assert inv.row(db, "python")["evidence"]
+        assert [
+            tuple(r) for r in db.execute("select * from skill_history order by seq")
+        ][: len(before)] == before
+        assert inv.row(db, "decision trees")["current_level"] is None
+        assert inv.row(db, "graph neural networks")["inferred"] == "unknown"
+        assert inv.row(db, "random forests")["confirmed"] == 0
+        inv.check(db)
+    assert len(list(Path("private").glob("before-granular-*"))) == 1
+
+
+def test_relationships() -> None:
+    from job_scout.skills import taxonomy as tax
+
+    tax.validate(tax.EDGES)
+    assert {r for _, r, _ in tax.EDGES} == {
+        "is_a",
+        "uses",
+        "related_to",
+        "prerequisite_for",
+        "applied_in",
+    }
+    assert "graph neural networks" in tax.descendants(
+        "deep learning"
+    ) & tax.descendants("neural networks")
+    assert "geant4" in tax.domain("simulation") and "pytorch" in tax.domain("ml")
+    assert tax.kind("tensorflow") == "tool" and tax.kind("decision trees") == "method"
+    assert not tax.broad("graph neural networks") and tax.broad("simulation")
+    with pytest.raises(ValueError, match="Cyclic"):
+        tax.validate(
+            [*tax.EDGES, ("machine learning", "is_a", "graph neural networks")]
+        )
+
+
+def test_independent_ratings(profile: Profile) -> None:
+    with inv.connection(write=True, init=True, granular=True) as db:
+        m = market()
+        m.posts[0].evidence = extract(
+            "Required: Machine learning and simulation. Preferred: deep learning."
+        )
+        inv.refresh(db, profile, {}, [], m)
+        inv.edit(db, "graph neural networks", "advanced", confirm=True)
+        inv.edit(
+            db,
+            "monte carlo option pricing",
+            "working",
+            confirm=True,
+            theory="advanced",
+            theory_target="expert",
+        )
+        inv.edit(db, "pytorch", theory="advanced", confirm=True)
+        assert not inv.row(db, "pytorch")["confirmed"]
+        assert inv.row(db, "geant4")["current_level"] is None
+        inv.edit(db, "geant4", "advanced", confirm=True)
+        inv.refresh(db, profile, {}, [], m)
+        r = {v["id"]: v for v in entries(db)}
+        for k in (
+            "decision trees",
+            "deep learning",
+            "machine learning",
+            "pytorch",
+            "computational fluid dynamics",
+            "simulation",
+            "monte carlo",
+            "random forests",
+        ):
+            assert r[k]["level"] == "unknown"
+        assert r["machine learning"]["exposure"] == ["graph neural networks"]
+        assert r["deep learning"]["gap"] == "domain exposure only"
+        assert r["simulation"]["gap"] == "domain exposure only"
+        assert r["pytorch"]["theory_confirmed"]
+        assert r["monte carlo option pricing"]["theory_target"] == "expert"
+        assert r["monte carlo option pricing"]["level"] == "working"
+        assert "monte carlo option pricing" in report(db, True)
+        assert report(db, True) == report(db, True)
+        with pytest.raises(ValueError, match="confirm"):
+            inv.edit(db, "pytorch", theory="basic")
+
+
+def test_extra_evidence(profile: Profile) -> None:
+    from dataclasses import replace
+
+    from job_scout.skills import taxonomy as tax
+
+    body = "Required: GEANT4. Preferred: random forests. Experience with Monte Carlo option pricing."
+    original = extract(body)
+    assert "geant4" not in original
+    assert tax.extra(body)["geant4"].kind == "required"
+    assert tax.extra(body)["random forests"].kind == "preferred"
+    assert set(tax.extra("Required: particle transport.")) == {"particle transport"}
+    m = market()
+    m.posts[0].job = replace(m.posts[0].job, description=body)
+    m.posts[0].evidence = original.copy()
+    with inv.connection(write=True, init=True, granular=True) as db:
+        inv.refresh(
+            db, profile, {"cv": "Implemented Monte Carlo option pricing."}, [], m
+        )
+        r = {v["id"]: v for v in entries(db)}
+        assert r["monte carlo"]["level"] == "unknown"
+        assert r["geant4"]["examples"][0]["term"] == "GEANT4"
+        assert r["geant4"]["counts"]["required"] == 1
+        assert r["monte carlo option pricing"]["cv"] == "partial"
+        assert m.posts[0].evidence == original == extract(body)
+        assert "geant4" not in FAMILY
+
+
+def test_granular_cli(profile: Profile, capsys: pytest.CaptureFixture[str]) -> None:
+    with inv.connection(write=True, init=True, granular=True) as db:
+        inv.refresh(db, profile, {}, [], market())
+    assert main(["skills", "taxonomy", "--domain", "simulation"]) == 0
+    assert "geant4" in capsys.readouterr().out
+    with patch("builtins.input", side_effect=["advanced", "expert", "theory only"]):
+        assert (
+            main(["skills", "review", "--edit", "--search", "geant4", "--theory"]) == 0
+        )
+    assert (
+        main(
+            [
+                "skills",
+                "edit",
+                "monte carlo option pricing",
+                "--current",
+                "working",
+                "--theory",
+                "advanced",
+                "--confirm",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        main(["skills", "profile", "--granular", "--search", "geant4", "--json"]) == 0
+    )
+    (r,) = json.loads(capsys.readouterr().out)
+    assert r["level"] == "unknown" and r["theory"] == "advanced"
+    assert main(["skills", "review", "--json"]) == 0
+    assert all(not r["general"] for r in json.loads(capsys.readouterr().out))
+
+
+def test_granular_rollback_and_custom_hold(profile: Profile) -> None:
+    initialize(profile)
+    with inv.connection(write=True) as db:
+        inv.add(db, "Transformers", "Private")
+        inv.edit(db, "transformers", "advanced", confirm=True)
+    with pytest.raises(RuntimeError), inv.connection(write=True, granular=True) as db:
+        raise RuntimeError("abort")
+    with inv.connection() as db:
+        assert db.execute("select version from skill_meta").fetchone()[0] == 1
+        assert "theory" not in inv.row(db, "transformers")
+    with (
+        patch("job_scout.storage.now", return_value="2026-01-01T12:00:00+00:00"),
+        inv.connection(write=True, granular=True) as db,
+    ):
+        inv.refresh(db, profile, {}, [], market())
+        r = {v["id"]: v for v in entries(db)}
+        assert r["transformers"]["unresolved"] and r["transformers"]["confirmed"]
+        assert r["transformer models"]["level"] == "unknown"
+        inv.edit(db, "monte carlo option pricing", "advanced", confirm=True)
+        inv.edit(db, "geant4", theory="expert", confirm=True)
+        assert inv.row(db, "geant4")["current_level"] is None
+        with pytest.raises(ValueError, match="confirmed theory"):
+            inv.edit(db, "geant4", theory="working")

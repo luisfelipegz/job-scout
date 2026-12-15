@@ -6,13 +6,14 @@ import sqlite3
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from job_scout import storage
 from job_scout.profile import LEVEL, Profile
 
+from . import taxonomy as tax
 from .extract import FAMILY, INDEX, MATCH, VERSION, identify, key
 from .market import Snapshot
 
@@ -43,7 +44,11 @@ def check(db: sqlite3.Connection) -> None:
 
 @contextmanager
 def connection(
-    path: Path = storage.DATABASE, *, write: bool = False, init: bool = False
+    path: Path = storage.DATABASE,
+    *,
+    write: bool = False,
+    init: bool = False,
+    granular: bool = False,
 ) -> Iterator[sqlite3.Connection]:
     if path.is_symlink() or path.stat().st_mode & 0o077:
         raise ValueError("Use an owner-only local database")
@@ -58,13 +63,21 @@ def connection(
         exists = db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='skill_meta'"
         ).fetchone()
-        if not exists:
-            if not (write and init):
+        version = (
+            db.execute("SELECT version FROM skill_meta").fetchone()[0] if exists else 0
+        )
+        if version not in (0, 1, 2):
+            raise ValueError("Unsupported inventory version")
+        upgrade = granular and version < 2
+        if not exists or upgrade:
+            if not write or (not exists and not init):
                 raise ValueError("Initialize with skills refresh first")
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise ValueError("Unsupported production database")
             backup = path.with_name(
-                "before-inventory-" + storage.now().replace(":", "-") + ".sqlite3"
+                ("before-granular-" if upgrade else "before-inventory-")
+                + storage.now().replace(":", "-")
+                + ".sqlite3"
             )
             backup.touch(mode=0o600, exist_ok=False)
             with closing(sqlite3.connect(backup)) as dest:
@@ -75,15 +88,37 @@ def connection(
                 db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
             else:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            if db.execute("SELECT version FROM skill_meta").fetchone()[0] != 1:
-                raise ValueError("Unsupported inventory version")
+            if upgrade:
+                for column in (
+                    "theory TEXT",
+                    "theory_confirmed INTEGER NOT NULL DEFAULT 0",
+                    "theory_target TEXT",
+                ):
+                    db.execute("ALTER TABLE skill_inventory ADD COLUMN " + column)
+                db.execute(
+                    "CREATE TABLE skill_overlay(skill TEXT PRIMARY KEY, version TEXT NOT NULL, legacy INTEGER NOT NULL, ambiguous INTEGER NOT NULL, examples TEXT NOT NULL DEFAULT '[]')"
+                )
+                for item in db.execute(
+                    "SELECT id,custom FROM skill_inventory"
+                ).fetchall():
+                    skill = item["id"]
+                    ambiguous = skill in tax.UNCLEAR or bool(
+                        item["custom"] and key(skill) in tax.ALIASES
+                    )
+                    db.execute(
+                        "INSERT INTO skill_overlay VALUES(?,?,?,?, '[]')",
+                        (skill, tax.VERSION, 1, ambiguous),
+                    )
+                db.execute("UPDATE skill_meta SET version=2")
             yield db
-            if not exists:
+            if not exists or upgrade:
                 check(db)
 
 
 def canonical(term: str) -> str:
     normalized = key(term)
+    if normalized in tax.ALIASES:
+        return tax.ALIASES[normalized]
     if normalized in INDEX:
         return INDEX[normalized]
     matches = {
@@ -104,6 +139,8 @@ def compact(term: str) -> str:
 
 def resolve(db: sqlite3.Connection, term: str) -> str:
     ids = {str(r[0]) for r in db.execute("SELECT id FROM skill_inventory")}
+    if key(term) in ids:
+        return key(term)
     exact = canonical(term)
     if exact in ids:
         return exact
@@ -133,7 +170,11 @@ def add(db: sqlite3.Connection, name: str, family: str) -> str:
         raise ValueError("Use a printable name and category")
     if any(
         compact(skill) == compact(n)
-        for n in [*INDEX, *(r[0] for r in db.execute("SELECT id FROM skill_inventory"))]
+        for n in [
+            *tax.ALIASES,
+            *INDEX,
+            *(r[0] for r in db.execute("SELECT id FROM skill_inventory")),
+        ]
     ):
         raise ValueError("Skill or alias already exists")
     db.execute(
@@ -151,6 +192,8 @@ def edit(
     target: str | None = None,
     notes: str | None = None,
     confirm: bool = False,
+    theory: str | None = None,
+    theory_target: str | None = None,
 ) -> None:
     skill = resolve(db, term)
     old = row(db, skill)
@@ -161,10 +204,34 @@ def edit(
     ):
         raise ValueError("Invalid proficiency")
     value = current if current is not None else old["current_level"]
-    if confirm and value is None:
+    confirm_current = confirm and (
+        current is not None or (theory is None and theory_target is None)
+    )
+    if confirm_current and value is None:
         value = old["inferred"]
     if old["confirmed"] and current is not None and not confirm:
         raise ValueError("Use --confirm to replace a confirmed value")
+    if theory is not None or theory_target is not None:
+        if "theory" not in old:
+            raise ValueError("Run skills refresh --granular first")
+        if theory not in (*LEVELS, None) or theory_target not in (
+            *LEVELS,
+            None,
+            "clear",
+        ):
+            raise ValueError("Invalid theory level")
+        if theory and old["theory_confirmed"] and not confirm:
+            raise ValueError("Use --confirm to replace confirmed theory")
+        t = theory_target or old["theory_target"]
+        db.execute(
+            "UPDATE skill_inventory SET theory=?,theory_confirmed=?,theory_target=? WHERE id=?",
+            (
+                theory or old["theory"],
+                (confirm and theory is not None) or old["theory_confirmed"],
+                None if t == "clear" else t,
+                skill,
+            ),
+        )
     goal = target if target is not None else old["target"]
     db.execute(
         """UPDATE skill_inventory SET current_level=?,target=?,notes=?,confirmed=?,reviewed=? WHERE id=?""",
@@ -172,7 +239,7 @@ def edit(
             value,
             None if goal == "clear" else goal,
             old["notes"] if notes is None else notes,
-            confirm or old["confirmed"],
+            confirm_current or old["confirmed"],
             storage.now(),
             skill,
         ),
@@ -244,9 +311,14 @@ def candidates(
             line = line.strip()
             if not line or IGNORE.search(line):
                 continue
+            special_spans = [m.span() for m in tax.EXTRA.finditer(line)]
             hits = {
                 detected: m.start()
                 for m in MATCH.finditer(line)
+                if not any(
+                    start <= m.start() and m.end() <= end
+                    for start, end in special_spans
+                )
                 if (
                     detected := identify(
                         m[0], line[max(0, m.start() - 50) : m.end() + 50]
@@ -331,6 +403,18 @@ def refresh(
     s: Snapshot,
 ) -> None:
     existing = list(db.execute("SELECT * FROM skill_inventory"))
+    granular = db.execute("SELECT version FROM skill_meta").fetchone()[0] == 2
+    blocked = set()
+    if granular:
+        blocked = {
+            r[0]
+            for r in db.execute("SELECT skill FROM skill_overlay WHERE ambiguous=1")
+        }
+        for k in tax.SPECIAL:
+            db.execute(
+                "INSERT OR IGNORE INTO skill_overlay(skill,version,legacy,ambiguous) VALUES(?,?,0,0)",
+                (k, tax.VERSION),
+            )
     for r in existing:
         if r["custom"] and canonical(r["id"]) in FAMILY:
             raise ValueError(
@@ -339,10 +423,47 @@ def refresh(
     people = candidates(
         profile, cvs, extra + [r["name"] for r in existing if r["custom"]]
     )
+    if granular:
+        for k in tax.SPECIAL:
+            people.setdefault(k, Candidate(k, "Specialization"))
+        # New CV observations are literal, provisional evidence only.
+        for source, body in cvs.items():
+            for line in body.splitlines():
+                if IGNORE.search(line):
+                    continue
+                for hit in tax.EXTRA.finditer(line):
+                    k = tax.ALIASES[key(hit[0])]
+                    if k not in blocked:
+                        people[k].evidence[source] = {
+                            "status": "partial",
+                            "excerpt": line[max(0, hit.start() - 90) : hit.end() + 90],
+                        }
+                        if people[k].inferred == "unknown":
+                            people[k].confidence = "low"
+        examples: dict[str, list[dict[str, Any]]] = {}
+        s = replace(s, posts=[replace(p, evidence=p.evidence.copy()) for p in s.posts])
+        for post in s.posts:
+            for k, e in (
+                tax.extra(post.job.description or "").items()
+                if post.quality == "usable"
+                else ()
+            ):
+                if k not in blocked:
+                    post.evidence[k] = e
+            for k, e in post.evidence.items():
+                if e.kind != "context" and len(examples.setdefault(k, [])) < 3:
+                    examples[k].append(dict(job=post.id, **vars(e)))
+        db.execute("UPDATE skill_overlay SET examples='[]'")
+        db.executemany(
+            "UPDATE skill_overlay SET examples=? WHERE skill=?",
+            [(json.dumps(items), k) for k, items in examples.items()],
+        )
     for r in existing:
         people.setdefault(r["id"], Candidate(r["name"], r["family"]))
     counts = market_counts(s)
     for skill, c in people.items():
+        if skill in blocked:
+            continue
         old = row(db, skill)
         demand = {
             a: {**vars(n), "levels": dict(n.levels)}
@@ -356,15 +477,15 @@ def refresh(
                 skill,
                 c.name,
                 c.family,
-                skill not in FAMILY,
+                skill not in FAMILY and skill not in tax.SPECIAL,
                 json.dumps(c.evidence),
                 json.dumps(demand),
                 c.inferred,
                 c.confidence,
             ),
         )
-        log(db, skill, old, "refresh " + VERSION)
+        log(db, skill, old, "refresh " + (tax.VERSION if granular else VERSION))
     db.execute(
-        "UPDATE skill_meta SET snapshot=?,cvs=?,taxonomy=? WHERE version=1",
-        (s.stamp, json.dumps(sorted(cvs)), VERSION),
+        "UPDATE skill_meta SET snapshot=?,cvs=?,taxonomy=? WHERE version IN (1,2)",
+        (s.stamp, json.dumps(sorted(cvs)), tax.VERSION if granular else VERSION),
     )
