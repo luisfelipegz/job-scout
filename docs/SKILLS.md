@@ -239,3 +239,170 @@ A known dimension must have unknown proficiency to enter the queue. Ambiguous wo
 Sort descending by direct required postings within relevant or strong fit, direct relevant or strong postings, direct preferred postings, all direct postings, then total postings. Specific skills precede broad domains on ties, followed by canonical ID. Direct counts omit contextual transformer mappings and possible overlap with a narrower descendant in the same excerpt. Shared excerpts are a proximity heuristic. An independent direct mention elsewhere can still count. This ordering measures assessment coverage, without estimating the return on learning a skill.
 
 Accessibility alone recognizes explicit expert wording and practical use phrases, checks example lists and desired lists, and filters misleading schedule and company-context language. ML architecture cues can resolve some transformer references with medium confidence. Original VI-A demand extraction remains unchanged. Missing thresholds, generic knowledge, years and ambiguous alternatives cannot establish an exact proficiency requirement. Flattened descriptions can still lose list boundaries. Preserve these uncertainties in sensitivity analyses.
+
+## Milestone 7.3A — Experimental candidate evidence
+
+Offline Python callers can explicitly load a frozen snapshot. Production fit-v3
+and Candidate D have no dependency on this adapter.
+
+```python
+from pathlib import Path
+from job_scout.calibration.evidence import load_evidence
+from job_scout.profile import load_profile
+
+context = load_profile(Path("private/profile.toml"))
+snapshot = load_evidence()  # optional owner-only SQLite path
+result = snapshot.lookup("c++")
+if result.evidence is not None:
+    print(result.evidence.practical, result.evidence.theoretical)
+```
+
+The TOML profile supplies career, education, credential and preference context.
+Keep its legacy skill estimates separate. The adapter reads granular inventory
+schema v2 through inventory.connection in one read-only transaction. It reuses
+accessibility.ratings, retaining each confirmation flag. A confirmed rating
+takes precedence over all inferred values. An unconfirmed dimension remains
+unknown even with strong profile evidence. Explicit none means assessed absence.
+Neither dimension supplies the other. Each dimension can cite the last matching
+rating or confirmation transition in skill_history by sequence, time and source.
+Missing history leaves provenance empty. Reload to observe subsequent edits.
+No migrations, synchronization, scoring or persistent caches run here.
+
+Use competencies for enumeration and lookup for decisions. Only exact active
+canonical IDs supply ratings. Display names and existing taxonomy aliases can
+suggest an ID for verification. Case and punctuation matter for exact lookup.
+Ambiguous names, archived terms and missing IDs supply no evidence. No stemming,
+plural guessing, parent or child inheritance, or transfer between related tools
+is performed. The two synthetic data IDs retain independent evidence.
+
+For 7.3B, interpret employer wording separately and pass only verified canonical
+IDs to lookup. Retain unresolved terms and requirement uncertainty for review.
+For 7.3C, compare an isolated experimental scorer using this snapshot and
+non-competency context against the unchanged production baseline. Neither
+requirement interpretation nor experimental scoring is part of 7.3A.
+
+## Milestone 7.5A.2 — Private experience evidence
+
+The standalone experience-1 library records documented work. The read-only
+7.3A snapshot supplies exact competency identities. A link is a draft
+association, never a rating, prerequisite decision or grant of related skills.
+No production workflow consumes these files.
+
+Run from the project root in the existing virtual environment.
+
+```bash
+python -m job_scout.calibration.experience_cli seed
+python -m job_scout.calibration.experience_cli verify
+python -m job_scout.calibration.experience_cli list --status draft
+```
+
+Use an actual ID from the list in place of EXP-ID. Show and review display
+private source material on your terminal. Avoid screen sharing and logs.
+
+```bash
+python -m job_scout.calibration.experience_cli show EXP-ID
+python -m job_scout.calibration.experience_cli review EXP-ID user-confirmed
+python -m job_scout.calibration.experience_cli review EXP-ID rejected
+python -m job_scout.calibration.experience_cli review EXP-ID draft
+```
+
+Each review asks for explicit confirmation. Choose one action per record.
+Confirm only when the attribution, context and evidence links are accurate.
+Reject an inaccurate draft or leave it pending. Rejection does not establish
+absence of experience. For confirmation, optionally add the following flags.
+
+- `--statement` prompts privately for an individual contribution.
+- `--context academic|national-lab|industry|unknown` records personal context.
+- `--deployment yes|no|unknown` and `--leadership yes|no|unknown` distinguish
+  confirmed absence from missing information.
+- `--months N` records a positive integer duration for this activity. Omit if
+  uncertain. Do not sum overlapping research periods.
+
+Each action appends a complete replacement review with UTC timestamp and
+manual origin. Omitted fields reset to unknown or empty in that revision.
+Previous reviews remain in the local history. A confirmation is a personal
+attestation. It does not independently verify an outcome or imply authorship
+of the entire team's work.
+
+### Storage and verification
+
+The owner-only Git-ignored directory `private/qualification/experience-1/`
+contains drafts.json and sequential review JSON files. Keep sources and this
+directory together in any private backup. IDs derive from the source filename,
+heading and bullet text. Citation offsets are zero-based, end-exclusive Unicode
+character positions after UTF-8 decoding with original line endings. Hashes
+cover the raw file bytes. Draft responsibility text is verbatim. Outcome
+sentences are heuristic highlights and must be interpreted in context.
+
+The deterministic parser expects UTF-8 .txt files in `private/vi-b/cvs/`
+with work, research or project sections, dated headings and bullet points.
+It excludes skills lists as standalone experience. Layout changes can cause
+missed or misgrouped text. Review the source before confirming. The parser
+does not read publication links or infer dates of task ownership from role
+dates. Section and institution labels are tentative. Local files are private
+and unencrypted.
+
+Every load reconstructs the complete draft set, checks it against the
+snapshot and validates review references. Repeating seed on unchanged inputs
+preserves decisions. A new, changed or missing document, a changed canonical
+mapping or duplicate evidence can block verification. Preserve the snapshot
+and restore the matching inputs or deliberately reconcile in a new version.
+No automatic rebasing or cross-CV merging is performed. These checks detect
+inconsistencies but do not provide cryptographic authentication of the user.
+
+## Milestone 7.5A.2B — Evidence links and shared projects
+
+The optional associations-1 layer reads the private experience-1 library
+and exact inventory IDs. It requires a private, curated
+`private/qualification/associations-1/map.json`. The map is specific to one
+review revision and fingerprint. Changing the source library requires
+explicit revalidation of the mapping. No production pipeline consumes it.
+
+```bash
+python -m job_scout.calibration.associations verify
+python -m job_scout.calibration.associations report --skill python
+python -m job_scout.calibration.associations report
+```
+
+Reports display private statements and CV excerpts. Keep them local. A link
+names its record, canonical skill, source field, zero-based character offset,
+exact quotation and rationale. The end offset is exclusive. Original CV
+mentions and proposals from confirmed statements have separate statuses.
+Confirmation of a record does not confirm a new interpretation. Practical,
+theory, tool, transferable and uncertain are evidence kinds, never ratings.
+Structural validation checks provenance and identity. It cannot establish
+the semantic truth of a mapping. No promotion operation is provided here.
+
+Use `read_library().grouped()` for the full project hierarchy. Each outer
+key counts one program or standalone project. Inner keys count distinct
+work items. Multiple accounts of the same study share an inner key and
+retain all source records. Related program stages share only the outer key.
+A skill filter includes original CV mentions by default. Set
+`include_proposals=True` for review. A match never grants the skill to
+sibling records. No fuzzy grouping or automatic credit for related skills
+is performed. Keep stage-specific outcomes and attribution separate.
+
+## Milestone 7.5A.3 — Association reviews
+
+The original associations-1 report remains a historical snapshot. Inspect
+current decisions separately from the repository root.
+
+```bash
+python -m job_scout.calibration.association_reviews verify
+python -m job_scout.calibration.association_reviews report
+```
+
+The report includes private excerpts. Keep it local. Each owner-only JSON
+revision in private/qualification/association-reviews-1 records explicit
+human decisions, a UTC recording time and a digest of the validated library.
+The Python append function requires the expected revision and exact proposed
+record/skill pairs. It rejects stale revisions, duplicate decisions in a batch,
+and conversion of transferable proposals to direct evidence. Newer decisions
+supersede earlier ones only for the same pair. Original CV links and unreviewed
+proposals remain unchanged.
+
+Use read().current() for the reviewed pairs. Direct applies to the documented
+activity, transferable indicates an analogy, restricted requires the stated
+scope, and rejected excludes the association while retaining the contribution.
+Personal proficiency statements are separate reconciliation notes. No inventory
+update, automatic credit, scoring or qualification integration occurs.

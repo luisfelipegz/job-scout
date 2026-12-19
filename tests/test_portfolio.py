@@ -179,3 +179,15 @@ def test_calibration_cli(sample: Path, capsys: pytest.CaptureFixture[str]) -> No
     assert main(args) == 0
     assert first == capsys.readouterr().out
     assert sample.read_bytes() == original
+
+
+def test_experimental_snapshot_isolation(sample: Path) -> None:
+    from job_scout.calibration.evidence import load_evidence
+    from job_scout.priority import Policy
+
+    with inventory.connection() as db:
+        selection = p.select(db, p.Filters(), Policy())
+        baseline = a.analyze(db, 1)
+        assert selection[0] and load_evidence(sample).lookup("sql").evidence
+        assert p.select(db, p.Filters(), Policy()) == selection
+        assert a.analyze(db, 1) == baseline
