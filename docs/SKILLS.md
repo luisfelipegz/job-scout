@@ -281,6 +281,101 @@ For 7.3C, compare an isolated experimental scorer using this snapshot and
 non-competency context against the unchanged production baseline. Neither
 requirement interpretation nor experimental scoring is part of 7.3A.
 
+## Milestone 7.3B — Experimental employer interpretation
+
+`job_scout.calibration.requirements` provides the deterministic `employer-1`
+interpreter. It runs on supplied descriptions with no database, inventory,
+profile or score inputs. The caller supplies a source reference and retains
+the original text for replay.
+
+```python
+from job_scout.calibration.requirements import interpret
+
+text = "Required: Python and C++/Java. Quantum computing is not required."
+result = interpret(text, source="example")
+for group in result.groups:
+    print(group.importance, group.operator, group.minimum, group.clause.text)
+    for capability in group.members:
+        print(capability.mention, capability.canonical_id, capability.threshold)
+```
+
+- Spans are zero-based, end-exclusive Python character offsets into the exact
+  input. Each group retains its clause, heading and local cue when available.
+  Stage evidence is a limited set of role-related mentions outside compensation
+  and benefits sections. It makes no seniority decision.
+- The interpreter uses the demand and granular vocabularies, abbreviation
+  guards and accessibility modifier parser. Additional specialist phrases
+  stay local with no canonical ID. A missing ID calls for review. Never
+  substitute a broader skill or infer a candidate deficiency.
+- Interpret each group independently. AND includes every listed member, OR
+  allows alternatives, AT_LEAST preserves a stated count. Unresolved lists
+  have no minimum. The count describes the expression only. Importance
+  determines whether it applies. Examples, preferred groups, negated groups
+  and uncertain mentions cannot establish mandatory gaps. A parent phrase
+  and a following list in the same clause may describe the same qualification.
+  Do not count them as separate penalties.
+- A named proficiency level applies locally. Generic adjectives, years and
+  absent thresholds do not imply a numeric level. Practical and theoretical
+  dimensions remain separate. Uncertainty reasons document missing levels,
+  open alternatives, mixed dimensions and unresolved language.
+- This English rule set cannot reconstruct every flattened heading, nested
+  Boolean expression, implicit prerequisite or long-distance modifier.
+  Slash lists can describe a stack or alternatives. Inspect the retained
+  clause before using an ambiguous interpretation. Unknown terms may be
+  omitted. The output is diagnostic and has no production scoring effect.
+
+Future 7.3C work can compare verified IDs against 7.3A evidence after
+reviewing qualification scope. No matching or experimental scoring runs here.
+
+## Milestone 7.3C — Inventory-aligned shadow evaluation
+
+Run from the repository root with the existing owner-only database and private
+profile. The comparison reads the active portfolio and local human review files.
+A single explanation only needs the database, profile and applicable policy.
+Output includes private evidence. Keep it local.
+
+```bash
+python -m job_scout.calibration.shadow
+python -m job_scout.calibration.shadow --explain 2156
+```
+
+The experimental `aligned-1` module pairs employer-1 spans with exact 7.3A
+inventory records. A practical requirement examines only practice and a
+theoretical one only theory. For unspecified mode, both must agree on the
+threshold outcome. Missing levels leave sufficiency unknown unless confirmed
+absence rules it out. A group passes when enough independent members pass and
+fails only when too few can still pass. Duplicate identities, unresolved
+wording and unmapped specialties require review. Examples and explicit
+negations are outside the required comparison. Group outcomes must be read
+with their importance. Only a mandatory shortfall can reverse a credited hit.
+
+The experiment adds local interpretation hypotheses for expert knowledge
+under Qualifications and adjacent flattened experience clauses. Course titles
+and suspected next-bullet levels are withheld. These annotations retain the
+original text. Review them before relying on them.
+
+The baseline is the stored fit-v3 snapshot. Only existing exact skills and
+experience criteria can change. Preserve transferable credit. Reverse a hit
+for a confirmed shortfall in a mandatory AND group. Waive a gap for explicit
+negation without a competing mandatory requirement, consistently satisfied
+alternatives, or documented nonzero proficiency on an unlevelled mandatory
+or preferred AND criterion previously marked absent from the profile.
+Waiving a miss adds no hit. Keep the baseline if a component would become
+empty. Reuse technical._combine with profile weights, original evidence depth
+rules and the existing critical factor. Check contribution reconstruction
+before changes. Unscored jobs remain unscored. This is a partial adjustment,
+so previously missed specialties can remain invisible to the numeric score.
+
+Rank all scored active representatives by descending score, then fixed stored
+coverage, hit count, external ID and local ID. Categories overlap. Strong and
+Relevant use the current policy. Priority-like uses only Strong and the existing
+0.65 coverage gate. Actual priority also depends on practical restrictions.
+No queues are recalculated. Historical joins use provider IDs, reviewed local
+IDs and unique pilot URLs. Withhold eligibility-only pilot zeros. Preserve each
+grade and report unique cohorts separately, including mixed grades in both.
+These convenience samples informed development and cannot establish independent
+accuracy. Compare on new blinded examples before considering promotion.
+
 ## Milestone 7.5A.2 — Private experience evidence
 
 The standalone experience-1 library records documented work. The read-only
@@ -406,3 +501,49 @@ activity, transferable indicates an analogy, restricted requires the stated
 scope, and rejected excludes the association while retaining the contribution.
 Personal proficiency statements are separate reconciliation notes. No inventory
 update, automatic credit, scoring or qualification integration occurs.
+
+## Milestone 7.5A.4 — Qualification evidence contracts
+
+The offline Python API in `calibration/qualification.py` answers one question.
+Does the verified review snapshot document a specific kind of experience
+for an exact competency in at least the requested number of independent
+project groups? It makes no hiring decision and has no production callers.
+
+```python
+from job_scout.calibration.qualification import Contracts, Requirement
+
+snapshot = Contracts.local()
+rating = snapshot.competency("python")
+snapshot.validate_rating(rating)
+result = snapshot.evaluate(Requirement("python", scope="direct", minimum_projects=1))
+snapshot.validate_result(result)
+```
+
+Use Contracts.local() with the private library. The constructor taking
+in-memory objects is for trusted fixtures. Reopen after edits. Keep claims
+and references private because they include quotations. The snapshot checks
+source records, the association map and review history through their existing
+readers. The latest decision for each exact record and competency pair wins.
+
+- An audit Reference binds the source field, exact quote and offset, field
+  digest, project membership, experience revision, review revision and status.
+  Rejected, proposed and original CV references cannot produce claims.
+- A Claim binds the reference to the exact reviewed contribution and its
+  scope limitation. Free-form assertions are unsupported. Validation compares
+  the entire claim to the current snapshot. No claim can assign proficiency.
+- Inventory Competency values retain distinct practical and theoretical
+  levels, confirmation flags and origins. Neither a rating nor a CV mention
+  substitutes for a reviewed experience association.
+- Direct, restricted and transferable queries match only their own scope.
+  A restricted result establishes only the stated limited contribution.
+  Transferability does not establish professional domain experience.
+- A Result retains all matching accounts. Unique outer project groups count
+  once even for different stages or skills. Use snapshot.projects(claims) for
+  a deduplicated union, never sum per-skill project counts. Validate each
+  requirement separately. A missing association or insufficient count means
+  “not established”. Invalid IDs, forged scopes and changed claims raise
+  InvalidEvidence. No implication about candidate eligibility follows.
+
+These contracts validate attribution against existing records. They do not
+authenticate a caller, interpret arbitrary prose, verify real-world claims,
+assess job requirements or affect any ranking.
