@@ -547,3 +547,25 @@ readers. The latest decision for each exact record and competency pair wins.
 These contracts validate attribution against existing records. They do not
 authenticate a caller, interpret arbitrary prose, verify real-world claims,
 assess job requirements or affect any ranking.
+
+### Automatic association review (support-1)
+
+Run `python -m job_scout.calibration.association_support` for a local
+summary. Add `--export` to create private review.md and results.json files
+under private/qualification/support-1/ in a content-addressed directory.
+Repeated identical exports verify the saved bytes. Keep both files private.
+
+Only outstanding proposals enter classification. Existing user decisions
+take precedence. The qualification contracts validate canonical references,
+source spans and project membership. Each positive rule requires specific
+actions in the verified personal contribution and the exact competency and
+evidence kind. Scope limits accompany the finding. Explicit same-study
+references may corroborate tool use. Count unique project groups per skill.
+
+A proposal with no matching action under an existing rule lacks support
+in that quotation. Uncovered skills, ambiguous scope, proposed transfers
+and conflicting ratings need clarification. Rules cover a limited vocabulary
+and can miss paraphrases or complex attribution. Check the full statement
+in the report before extending a rule and add counterexamples to tests.
+Automatic support is a separate derived assessment. It changes neither
+manual decisions nor inventory levels and cannot authorize scoring.
