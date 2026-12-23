@@ -36,6 +36,8 @@ CREATE VIEW IF NOT EXISTS health AS
 """
 
 HOSTS = {
+    "recruitee": set(),
+    "workable": {"apply.workable.com"},
     "greenhouse": {
         "job-boards.greenhouse.io",
         "job-boards.eu.greenhouse.io",

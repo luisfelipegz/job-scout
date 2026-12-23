@@ -19,6 +19,7 @@ class Company:
     areas: tuple[str, ...] = ()
     # Operational input only. Keep following previously selected postings after title edits.
     tracked_ids: frozenset[str] = frozenset()
+    focused: bool = False
 
 
 def load_companies(path: Path) -> list[Company]:
@@ -43,6 +44,7 @@ def load_companies(path: Path) -> list[Company]:
             "board_id",
             "provider",
             "enabled",
+            "focused",
             "aliases",
             "areas",
         }:
@@ -66,9 +68,13 @@ def load_companies(path: Path) -> list[Company]:
             "lever",
             "ashby",
             "smartrecruiters",
+            "workable",
+            "recruitee",
         ):
             raise ConfigError(f"Invalid provider in company #{i}.")
-        if not isinstance(enabled, bool):
+        if not isinstance(enabled, bool) or not isinstance(
+            row.get("focused", False), bool
+        ):
             raise ConfigError(f"Invalid enabled flag in company #{i}.")
         identity = board.casefold() if provider == "smartrecruiters" else board
         if (provider, identity) in seen:
@@ -92,6 +98,7 @@ def load_companies(path: Path) -> list[Company]:
                     provider,
                     tuple(a.strip() for a in aliases),
                     tuple(areas),
+                    focused=row.get("focused", False),
                 )
             )
     if not companies:

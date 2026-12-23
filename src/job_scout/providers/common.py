@@ -5,12 +5,15 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from html import unescape
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 
 from job_scout.config import Company
 from job_scout.models import FetchResult, JobPosting
+
+from . import conditional
 
 
 class _Description(HTMLParser):
@@ -112,15 +115,27 @@ class FetchError(Exception):
 class DailyClient(httpx.Client):
     """Paced daily client with one additional transient retry."""
 
+    cache: Path | None = None
+    transferred: int = 0
+
 
 def request(
-    client: httpx.Client, url: str, params: dict[str, str] | None = None
+    client: httpx.Client,
+    url: str,
+    params: dict[str, str] | None = None,
+    *,
+    xml: bool = False,
 ) -> object:
     attempts = 3 if isinstance(client, DailyClient) else 2
     for attempt in range(attempts):
         backoff = 2**attempt + random.uniform(0, 0.25)
         try:
-            response = client.get(url, params=params, timeout=10.0)
+            if isinstance(client, DailyClient) and client.cache:
+                response = conditional.get(client, url, params, client.cache)
+            else:
+                response = client.get(url, params=params, timeout=10.0)
+            if isinstance(client, DailyClient):
+                client.transferred += response.num_bytes_downloaded
         except httpx.RequestError:
             if attempt + 1 == attempts:
                 raise FetchError("Network request failed.")
@@ -129,7 +144,7 @@ def request(
         status = response.status_code
         if status == 200:
             try:
-                payload = response.json()
+                payload = response.content if xml else response.json()
             except (ValueError, RecursionError):
                 raise FetchError("Invalid JSON response.")
             return payload

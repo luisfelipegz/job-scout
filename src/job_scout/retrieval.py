@@ -4,6 +4,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
 
 import httpx
 
@@ -12,7 +13,14 @@ from job_scout.models import FetchResult
 from job_scout.providers import PROVIDERS
 from job_scout.providers.common import DailyClient, failure
 
-INTERVAL = {"greenhouse": 1.0, "ashby": 1.0, "lever": 1.5, "smartrecruiters": 0.65}
+INTERVAL = {
+    "recruitee": 1.0,
+    "workable": 1.0,
+    "greenhouse": 1.0,
+    "ashby": 1.0,
+    "lever": 1.5,
+    "smartrecruiters": 0.65,
+}
 
 
 class Pacer:
@@ -50,7 +58,23 @@ def fetch(company: Company, pacer: Pacer) -> FetchResult:
         with DailyClient(
             event_hooks={"request": [pacer.before], "response": [pacer.after]}
         ) as client:
-            return PROVIDERS[company.provider](company, client)
+            if company.focused:
+                client.cache = Path("private/wide/http")
+                client.cache.mkdir(mode=0o700, exist_ok=True, parents=True)
+            result = PROVIDERS[company.provider](company, client)
+            if client.cache:
+                with client.cache.with_suffix(".tsv").open("a") as f:
+                    print(
+                        int(time.time()),
+                        company.provider,
+                        company.board_id,
+                        client.transferred,
+                        result.status,
+                        result.received_count,
+                        sep="\t",
+                        file=f,
+                    )
+            return result
     except Exception as exc:  # noqa: BLE001 - isolate each remote feed
         return failure(f"Provider failure ({type(exc).__name__})")
 
@@ -60,7 +84,7 @@ def retrieve(companies: list[Company]) -> Iterator[tuple[Company, FetchResult]]:
     for company in companies:
         queues[company.provider].append(company)
     clocks = {key: Pacer(INTERVAL[key]) for key in queues}
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
         pending = {
             pool.submit(board, q.popleft(), clocks[key]): key
             for key, q in queues.items()
