@@ -123,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
         from job_scout.skills.cli import main as skills
 
         return skills(arguments[1:])
+    if arguments and arguments[0] == "market":
+        from job_scout.expansion.market import main as market
+
+        return market(arguments[1:])
     if arguments and arguments[0] == "expand":
         from job_scout.expansion.cli import main as expand
 

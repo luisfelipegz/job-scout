@@ -390,3 +390,11 @@ directory links and authorized alert exports, validate feeds, review holds and
 enroll new employers. Supported public sources include Workable and Recruitee XML.
 For a local scheduled refresh use `python -m job_scout daily --due` and review
 `python -m job_scout daily --monitor`. Sheets synchronization remains separate.
+
+### LinkedIn and Handshake referrals
+
+Run `python -m job_scout market` before daily discovery to import authenticated
+mail alerts and check public employer feeds. See [Marketplace setup](docs/MARKET.md)
+for Gmail, permissions, search coverage, private reports and the handoff to the
+reviewed employer registry. This command never signs into either marketplace or
+writes to the tracker.
