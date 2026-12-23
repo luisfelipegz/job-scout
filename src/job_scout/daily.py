@@ -8,6 +8,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -189,7 +190,7 @@ def batches(
     if not offline:
         scoped = []
         for company in companies:
-            if company.provider == "smartrecruiters":
+            if company.provider == "smartrecruiters" or company.focused:
                 keys = frozenset(
                     k
                     for (k,) in db.execute(
@@ -199,7 +200,10 @@ def batches(
                 )
                 company = replace(company, tracked_ids=keys)
             scoped.append(company)
-        yield from retrieve(scoped)
+        from job_scout.expansion.boards import scope as focus
+
+        for company, feed in retrieve(scoped):
+            yield company, focus(company, feed)
         return
     for company in companies:
         jobs = tuple(
@@ -213,7 +217,13 @@ def batches(
 
 
 def daily(
-    db: sqlite3.Connection, companies: list[Company], settings: Settings, offline: bool
+    db: sqlite3.Connection,
+    companies: list[Company],
+    settings: Settings,
+    offline: bool,
+    *,
+    first_scan: bool = False,
+    pool: ProcessPoolExecutor | None = None,
 ) -> tuple[str, int]:
     mode = "rescore" if offline else "daily"
     with db:
@@ -263,7 +273,21 @@ def daily(
                 )
     remaining = [c for c in companies if (c.provider, c.board_id) not in done]
     clock = time.monotonic()
-    for position, (company, feed) in enumerate(batches(db, remaining, offline), 1):
+    if first_scan:
+        from job_scout.expansion.boards import cached
+
+        if offline or any(
+            db.execute(
+                "SELECT 1 FROM scans WHERE source=? AND board=? LIMIT 1",
+                (c.provider, c.board_id),
+            ).fetchone()
+            for c in remaining
+        ):
+            raise ValueError("Only use fresh validation feeds for new boards")
+        streams = cached(remaining)
+    else:
+        streams = batches(db, remaining, offline)
+    for position, (company, feed) in enumerate(streams, 1):
         if sys.stderr.isatty():
             print(
                 f"[{position + len(done)}/{len(companies)}] {company.name} ({time.monotonic() - clock:.1f}s)",
@@ -273,6 +297,15 @@ def daily(
         updates: list[str] = []
         entries = []
         jobs, warning, scan_values = scan(company, feed, counts)
+        parallel = {}
+        if pool and first_scan:
+            parallel = dict(
+                zip(
+                    (j.job_id for j in jobs),
+                    pool.map(settings.assess, jobs, chunksize=4),
+                    strict=True,
+                )
+            )
         prepared = []
         for job in jobs:
             old = storage.find(db, job)
@@ -288,7 +321,9 @@ def daily(
                     job,
                     old,
                     digest,
-                    settings.assess(job, evidence) if needs_score else None,
+                    (parallel.get(job.job_id) or settings.assess(job, evidence))
+                    if needs_score
+                    else None,
                     evidence,
                 )
             )
@@ -719,6 +754,27 @@ def history(db: sqlite3.Connection, args: argparse.Namespace) -> str:
     return "\n".join(lines)
 
 
+def due(
+    db: sqlite3.Connection, companies: list[Company], now: datetime
+) -> list[Company]:
+    """Keep active boards daily. Recheck quiet or failed expansion sources every third day."""
+    recent = {
+        (p, b): (stamp, status, n)
+        for p, b, stamp, status, n in db.execute("""
+    SELECT s.source,s.board,r.started,s.status,s.received FROM scans s JOIN runs r ON s.run=r.id
+    WHERE s.run=(SELECT max(t.run) FROM scans t WHERE t.source=s.source AND t.board=s.board)""")
+    }
+    result = []
+    for c in companies:
+        last = recent.get((c.provider, c.board_id))
+        if c.focused and last:
+            age = (now - datetime.fromisoformat(last[0])).total_seconds()
+            if age < (20 if last[1] == "complete" and last[2] else 68) * 3600:
+                continue
+        result.append(c)
+    return result
+
+
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m job_scout")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -735,6 +791,9 @@ def main(argv: Sequence[str]) -> int:
     search.add_argument("--priority", type=Path)
     search.add_argument("--freshness", type=Path)
     mode = search.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--due", action="store_true", help="Defer recently checked expansion boards"
+    )
     mode.add_argument(
         "--monitor",
         action="store_true",
@@ -787,6 +846,18 @@ def main(argv: Sequence[str]) -> int:
             companies = load_companies(args.config)
             settings = load_settings(args)
             with storage.database(create=not args.rescore) as db:
+                if (
+                    args.due
+                    and not db.execute(
+                        "SELECT 1 FROM runs WHERE digest IS NULL"
+                    ).fetchone()
+                ):
+                    companies = due(
+                        db, companies, datetime.fromisoformat(storage.now())
+                    )
+                    if not companies:
+                        print("No boards due.")
+                        return 0
                 output, status = daily(db, companies, settings, args.rescore)
         else:
             with storage.database() as db:

@@ -382,3 +382,11 @@ snapshots and editorial selections are private and unavailable in a fresh clone.
 See [skills diagnostics](docs/SKILLS.md) for interpretation. A snapshot diff
 cannot authorize writes. Refresh the official `python -m job_scout sheets sync --dry-run`
 and resolve ambiguous matches before requesting approval.
+
+### Expand employer discovery
+
+Use the [employer discovery guide](docs/EMPLOYER_DISCOVERY.md) to import public
+directory links and authorized alert exports, validate feeds, review holds and
+enroll new employers. Supported public sources include Workable and Recruitee XML.
+For a local scheduled refresh use `python -m job_scout daily --due` and review
+`python -m job_scout daily --monitor`. Sheets synchronization remains separate.
