@@ -55,7 +55,11 @@ def load_companies(path: Path) -> list[Company]:
         enabled = row.get("enabled", True)
         if not isinstance(name, str) or not name.strip() or not name.isprintable():
             raise ConfigError(f"Invalid name in company #{i}.")
-        if not isinstance(board, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", board):
+        # Ashby also hosts domain-style board identifiers. Keep each segment nonempty.
+        pattern = r"[A-Za-z0-9_-]+"
+        if provider == "ashby":
+            pattern += r"(?:\.[A-Za-z0-9_-]+)*"
+        if not isinstance(board, str) or not re.fullmatch(pattern, board):
             raise ConfigError(f"Invalid board_id in company #{i}.")
         if not isinstance(provider, str) or provider not in (
             "greenhouse",
