@@ -569,3 +569,26 @@ and can miss paraphrases or complex attribution. Check the full statement
 in the report before extending a rule and add counterexamples to tests.
 Automatic support is a separate derived assessment. It changes neither
 manual decisions nor inventory levels and cannot authorize scoring.
+
+## Refresh diagnostics and study priorities
+
+The offline helpers in `job_scout.calibration.refresh` have no database or network
+side effects. To reproduce a saved review, run `python private/refresh-YYYYMMDD/replay.py`
+with the matching private bundle, original profile, settings and evaluation files.
+Keep before/after SQLite snapshots, the workbook extract, daily and monitor output
+and the recipe together. Replaying a different day requires fresh inputs and
+reviewing the selected requisitions. Never copy private evidence into tests.
+
+- Group listings by verified identity. Flag title overlap for inspection only.
+  Separate technical grades from application outcomes. Resolve conflicting grades
+  before comparing rankings. Report high scores among weak jobs separately from
+  weak jobs among high scores. A small, previously inspected sample is diagnostic.
+- Use one signal per job and skill. Weight required, preferred, less certain requests
+  and context by 1, 0.5, 0.35 and 0. Multiply by 2 for a target and by
+  `0.5 + fit / 200`. Apply `100 × log1p(sum) × practical gap / sqrt(hours)`.
+  Gap factors from none through expert are 1, 0.8, 0.45, 0.15 and 0.05.
+  Unknown levels remain unscored. Keep theoretical knowledge separate.
+- Inspect the underlying requirements before choosing a project. Interview drills,
+  project evidence and sustained professional experience serve different purposes.
+  The study order also considers feasibility and interview relevance. Neither a
+  high demand score nor completing a plan changes proficiency or predicts hiring.

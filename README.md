@@ -349,3 +349,36 @@ coverage limits and employer-balanced statistics.
 Use `python -m job_scout skills refresh` to initialize or refresh the private inventory.
 Run `python -m job_scout skills review --edit --top 5` to review a few skills at a time.
 See [VI-B setup and evidence rules](docs/SKILLS.md#vi-b--personal-inventory).
+
+### Reproduce a discovery review
+
+Run from the project root in the activated environment. The first command refreshes
+local discovery. Check that optional Sheets synchronization is disabled before a
+local-only run. The remaining commands inspect the local portfolio.
+
+```sh
+python -m job_scout daily
+python -m job_scout daily --monitor
+python -m job_scout second-look
+python -m job_scout skills demand --top 30
+```
+
+Use the exact public board identifier. Ashby supports dotted names such as
+`example.ai`. Geographic preferences affect priority. Do not restrict the employer
+feed to a fixed list of metros. SmartRecruiters detail sampling remains bounded.
+
+For an existing private refresh bundle, skip discovery and replay its frozen inputs.
+Replace YYYYMMDD with the bundle date.
+
+```sh
+python private/refresh-YYYYMMDD/replay.py
+```
+
+The private recipe rebuilds the discovery, reconciliation, geographic coverage,
+score comparison, skills analysis, study roadmap, jobs digest and Sheets diff
+reports in that directory. It also recreates the derived feedback and external
+lead exports. Keep manual corrections in separate source files. The recipe,
+snapshots and editorial selections are private and unavailable in a fresh clone.
+See [skills diagnostics](docs/SKILLS.md) for interpretation. A snapshot diff
+cannot authorize writes. Refresh the official `python -m job_scout sheets sync --dry-run`
+and resolve ambiguous matches before requesting approval.
