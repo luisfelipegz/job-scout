@@ -135,10 +135,6 @@ def main(argv: list[str] | None = None) -> int:
         from job_scout.calibration.cli import main as calibration
 
         return calibration(arguments[1:])
-    if arguments and arguments[0] == "sheets":
-        from job_scout.sheets.cli import main as sheets
-
-        return sheets(arguments[1:])
     if arguments and arguments[0] in (
         "daily",
         "history",
@@ -151,8 +147,12 @@ def main(argv: list[str] | None = None) -> int:
         return pilot(arguments)
     parser = argparse.ArgumentParser(
         description="List public job boards.",
-        epilog="Local commands: daily, history, track, registry, sheets, eval, expand, skills, accessibility, second-look. Use COMMAND --help for options.",
+        epilog="Local commands: daily, history, track, registry, eval, expand, skills, accessibility, second-look. Use COMMAND --help for options.",
     )
+    if arguments and arguments[0] == "sheets":
+        parser.error(
+            "Unsupported command 'sheets'. The Google Sheets CLI has been retired."
+        )
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument(
         "--search", type=Path, help="Private TOML search and eligibility rules"

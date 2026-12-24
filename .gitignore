@@ -67,3 +67,6 @@ resumes/
 client_secret*.json
 client.json
 token.json
+
+# Private competency audit
+/skill-profile-audit.txt

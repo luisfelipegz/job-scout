@@ -158,7 +158,7 @@ Optionally copy [the example](../examples/freshness.example.toml) to `private/fr
 
 Add a `[[companies]]` entry with `provider = "smartrecruiters"`, the verified
 company identifier as `board_id`, and the employer name. Keep the identifier
-and case stable. Use `python -m job_scout daily` without `--sync-leads` for
+and case stable. Use `python -m job_scout daily` for
 local discovery. No pilot collection, OAuth grant or Sheets write is needed.
 Use `daily --monitor` for the current distribution and `registry` for health.
 

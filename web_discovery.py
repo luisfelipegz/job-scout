@@ -15,9 +15,8 @@ from application_bank import DATABASE
 from job_scout import daily, storage
 from job_scout.config import Company, load_companies
 from job_scout.models import JobPosting
+from job_scout.posting_identity import name, urls
 from job_scout.retrieval import retrieve
-from job_scout.sheets.plan import urls
-from job_scout.sheets.reconcile import name
 from job_scout.views import Opportunity
 from lead_bank import HEADERS, LEADS, Lead, queues, ranking_key
 

@@ -139,6 +139,7 @@ def test_page(files: tuple[Path, Path, Path]) -> None:
         "Applications",
         "Job Discovery",
         "Skills",
+        "Statistics",
         "Discover More Jobs",
         "Retrain Neural Network",
         "Edit",

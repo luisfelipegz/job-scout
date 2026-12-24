@@ -152,3 +152,41 @@ def test_three_providers_success(capsys: pytest.CaptureFixture[str]) -> None:
     output = capsys.readouterr().out
     assert "Boards 3 | incomplete 0 | postings 3" in output
     assert "Example Robotics (lever)" in output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["auth"],
+        ["status"],
+        ["reconcile"],
+        ["reconcile", "--save-local"],
+        ["sync"],
+        ["sync", "--dry-run"],
+        ["--help"],
+    ],
+)
+def test_retired_sheets_group(
+    args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with (
+        patch.dict("sys.modules", {"job_scout.sheets.cli": None}),
+        patch("sqlite3.connect") as connect,
+        patch("httpx.Client") as client,
+        pytest.raises(SystemExit) as error,
+    ):
+        main(["sheets", *args])
+    assert error.value.code == 2
+    assert "Unsupported command 'sheets'" in capsys.readouterr().err
+    client.assert_not_called()
+    connect.assert_not_called()
+
+
+def test_local_commands_help(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        main(["--help"])
+    assert result.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "sheets" not in help_text.lower()
+    assert "daily, history, track, registry" in " ".join(help_text.split())

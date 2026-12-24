@@ -100,9 +100,9 @@ python -m job_scout daily --last
 
 The first command retrieves enabled boards, updates private SQLite history and prints both fit-v3 queues. The second replays the most recent live digest offline. See the [pilot guide and fictional digest](docs/DAILY.md) for setup, tracking, backups and failure handling.
 
-## Optional Google Sheets tracker
+## Legacy Google Sheets tracker
 
-See [desktop OAuth setup and the read-only preview](docs/SHEETS.md). The leads queue is separate from actual submissions. The first sync and every application addition or link require explicit approval. The live pilot verified lead IDs, historical records and repeat synchronization.
+The top-level Sheets commands have been retired. See the [legacy tracker reference](docs/SHEETS.md) for historical application links and recovery records.
 
 ## Configure companies
 
@@ -339,7 +339,7 @@ Use a local posting ID. Feedback choices include `interested`, `skipped`,
 Optional reasons include technical, seniority, eligibility, timing, preference
 and other. A skip without a reason remains unspecified. Use `--feedback unseen`
 to explicitly reset the current decision. Record actual submissions separately
-with `--application applied` or the existing Sheets application workflow.
+with `--application applied`.
 
 Daily alerts group verified identities and suppress tracked jobs. Second Look
 compares current evidence against the decision snapshot. Examples include
@@ -354,10 +354,6 @@ and settings fingerprints, evidence, queue and change reasons. Bump
 `lifecycle.RULES` when changing assessment logic. Legacy snapshots use the
 last observation time as a proxy. Earlier events remain intact. The pilot
 keeps its own observation IDs and reports outside production tracking.
-
-Sheets uses the existing Revisit status for skips and Dismissed for explicit
-rejections. Reasons and Second Look stay local. Conflicting edits require
-reconciliation. Check `python -m job_scout sheets sync --dry-run` before sync.
 
 ### Passive monitoring
 
@@ -383,9 +379,8 @@ separately. Offline inspections, rescoring and incomplete scans do not set a
 baseline. Second Look counts the first later recorded decision per announced
 invitation. A subsequent action does not establish what caused it.
 
-Use [tracker reconciliation](docs/SHEETS.md#historical-application-reconciliation)
-to keep previously submitted jobs out of recommendations without changing the
-workbook. No grading task is needed. For an optional offline comparison using
+Previously [reconciled applications](docs/SHEETS.md#historical-application-reconciliation)
+remain linked locally. For an optional offline comparison using
 the recovered H1 archive, run
 `python -m job_scout eval compare --dataset h1 --labels PATH_TO_HISTORICAL_HUMAN_CSV`.
 The comparison validates archived IDs, titles, companies and URLs. It uses
@@ -425,8 +420,7 @@ See [VI-B setup and evidence rules](docs/SKILLS.md#vi-b--personal-inventory).
 ### Reproduce a discovery review
 
 Run from the project root in the activated environment. The first command refreshes
-local discovery. Check that optional Sheets synchronization is disabled before a
-local-only run. The remaining commands inspect the local portfolio.
+local discovery. The remaining commands inspect the local portfolio.
 
 ```sh
 python -m job_scout daily
@@ -452,8 +446,7 @@ reports in that directory. It also recreates the derived feedback and external
 lead exports. Keep manual corrections in separate source files. The recipe,
 snapshots and editorial selections are private and unavailable in a fresh clone.
 See [skills diagnostics](docs/SKILLS.md) for interpretation. A snapshot diff
-cannot authorize writes. Refresh the official `python -m job_scout sheets sync --dry-run`
-and resolve ambiguous matches before requesting approval.
+cannot authorize writes.
 
 ### Expand employer discovery
 
@@ -461,7 +454,7 @@ Use the [employer discovery guide](docs/EMPLOYER_DISCOVERY.md) to import public
 directory links and authorized alert exports, validate feeds, review holds and
 enroll new employers. Supported public sources include Workable and Recruitee XML.
 For a local scheduled refresh use `python -m job_scout daily --due` and review
-`python -m job_scout daily --monitor`. Sheets synchronization remains separate.
+`python -m job_scout daily --monitor`.
 
 ### LinkedIn and Handshake referrals
 

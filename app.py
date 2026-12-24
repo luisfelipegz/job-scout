@@ -1,6 +1,8 @@
 """Local Job Scout web interface."""
 
 import sqlite3
+from collections import Counter
+from collections.abc import Iterable
 from datetime import date
 
 import streamlit as st
@@ -37,6 +39,7 @@ from lead_bank import (
     archive_lead,
     feedback_text,
     lead_entry,
+    lead_overview,
     model_action,
     queues,
     run_discovery,
@@ -530,6 +533,73 @@ def edit_skill(skill: Skill) -> None:
         st.rerun()
 
 
+def count_table(label: str, values: Iterable[str], *, top: int | None = None) -> None:
+    counts = Counter(value.strip() or "Not specified" for value in values)
+    if not counts:
+        st.caption(f"{label} — No records.")
+        return
+    ordered = sorted(counts, key=lambda key: (-counts[key], key.casefold()))
+    st.table(
+        [{label: plain(key), "Count": counts[key]} for key in ordered[:top]],
+        hide_index=True,
+        border="horizontal",
+    )
+
+
+def show_statistics() -> None:
+    st.subheader("Applications", anchor=False)
+    try:
+        records = list(visible_applications(DATABASE).values())
+    except sqlite3.Error:
+        st.error("The private Applications database is unavailable.")
+        records = None
+    if records is not None:
+        st.metric("Total applications", len(records))
+        left, right = st.columns(2, gap="medium")
+        with left:
+            count_table("Current stage", (row[6] for row in records))
+        with right:
+            count_table(
+                "Top employers", (row[0] for row in records if row[0].strip()), top=5
+            )
+
+    st.subheader("Job Discovery", anchor=False)
+    try:
+        rows = lead_overview(LEADS)
+    except sqlite3.Error:
+        st.error("The private Job Discovery database is unavailable.")
+        active_leads = None
+    else:
+        counts = Counter(group for group, _, _ in rows)
+        active_leads = [
+            (company, location)
+            for group, company, location in rows
+            if group in {"Priority", "Review"}
+        ]
+        total, priority, review, archived = st.columns(4)
+        total.metric("Total leads", len(rows))
+        priority.metric("Active Priority", counts["Priority"])
+        review.metric("Active Review", counts["Review"])
+        archived.metric("Archived", counts["Archived"])
+        other = len(rows) - len(active_leads) - counts["Archived"]
+        if other:
+            st.caption(f"{other} other leads outside the active queues and archive.")
+        count_table(
+            "Top employers among active leads",
+            (company for company, _ in active_leads if company.strip()),
+            top=5,
+        )
+
+    st.subheader("Locations", anchor=False)
+    left, right = st.columns(2, gap="medium")
+    with left:
+        if records is not None:
+            count_table("Applications", (row[2] for row in records))
+    with right:
+        if active_leads is not None:
+            count_table("Active leads", (location for _, location in active_leads))
+
+
 def model_controls(retrain: bool) -> None:
     """Activation is separate from the candidate build and never runs discovery."""
     try:
@@ -589,7 +659,7 @@ applications = section == "Applications"
 st.set_page_config(
     page_title="Job Scout",
     layout="wide"
-    if section in {"Applications", "Job Discovery", "Skills"}
+    if section in {"Applications", "Job Discovery", "Skills", "Statistics"}
     else "centered",
     initial_sidebar_state="auto",
 )
@@ -667,6 +737,7 @@ with st.sidebar.container(key="study_nav", gap="xsmall"):
         ("Applications", "work"),
         ("Job Discovery", "travel_explore"),
         ("Skills", "school"),
+        ("Statistics", "table_chart"),
     ):
         st.button(
             name,
@@ -852,6 +923,12 @@ elif section == "Skills":
                                 wrap=True,
                             ):
                                 edit_skill(skill)
+
+elif section == "Statistics":
+    with st.container(horizontal_alignment="center"), st.container(width=1100):
+        st.title("Job Scout")
+        st.header("Statistics", anchor=False)
+        show_statistics()
 
 else:
     st.title("Job Scout")

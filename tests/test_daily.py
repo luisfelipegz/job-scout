@@ -434,15 +434,41 @@ def test_conflicting_first_publication_requires_review(
     assert "confidence conflicting" in output and "Apply ASAP (1)" not in output
 
 
-def test_optional_sheets_failure_keeps_local_discovery() -> None:
-    with (
-        patch.dict(PROVIDERS, {"lever": lambda *_: feed(ONE)}),
-        patch("job_scout.sheets.cli.main", side_effect=OSError),
-    ):
-        assert main(["daily", "--sync-leads"]) == 0
+def test_daily_rejects_sync_leads(capsys: pytest.CaptureFixture[str]) -> None:
+    with patch("job_scout.daily.retrieve") as fetch, pytest.raises(SystemExit) as error:
+        main(["daily", "--sync-leads"])
+    assert error.value.code == 2
+    assert "unrecognized arguments: --sync-leads" in capsys.readouterr().err
+    fetch.assert_not_called()
+    assert not DATABASE.exists()
+
+
+def test_daily_preserves_local_history_without_sync() -> None:
+    state = json.dumps({"links": {"1": {"identity": "example", "date": 46000}}})
+    record = ("book", 5, "example", 46000, "Applied", 1, "verified")
+    with patch("job_scout.sheets.cli.main") as sheets:
+        run(feed(ONE))
+        with database() as db:
+            assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 1
+            assert db.execute("SELECT digest FROM runs").fetchone()[0]
+            db.execute(
+                "CREATE TABLE sheet_sync(book TEXT PRIMARY KEY, state TEXT NOT NULL)"
+            )
+            db.execute("INSERT INTO sheet_sync VALUES('book', ?)", (state,))
+            db.execute("INSERT INTO historical_apps VALUES(?,?,?,?,?,?,?)", record)
+        run(feed(ONE))
+        with patch.dict(PROVIDERS, {"lever": lambda *_: feed(ONE)}):
+            assert main(["daily", "--due"]) == 0
+        for mode in ("--current", "--monitor", "--last", "--rescore"):
+            assert main(["daily", mode]) == 0
+        sheets.assert_not_called()
     with database() as db:
-        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 1
-        assert db.execute("SELECT digest FROM runs").fetchone()[0]
+        assert [tuple(r) for r in db.execute("SELECT * FROM historical_apps")] == [
+            record
+        ]
+        assert [tuple(r) for r in db.execute("SELECT * FROM sheet_sync")] == [
+            ("book", state)
+        ]
 
 
 def test_monitor_complete_runs_only(capsys: pytest.CaptureFixture[str]) -> None:

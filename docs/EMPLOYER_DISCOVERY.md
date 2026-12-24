@@ -45,7 +45,7 @@ ingests their fresh feeds through daily scoring. Do not edit the generated JSON
 or cache by hand. Use trusted local inputs. The local SQLite registry plus config
 control future monitoring. Use daily without --due for a full refresh. For hands-off
 operation schedule the activated environment's Python at a daily interval in the
-project directory with a single writer. Do not add --sync-leads. Run intake
+project directory with a single writer. Run intake
 periodically after adding new alerts. There is no mailbox polling.
 
 ## Validation and limits

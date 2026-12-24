@@ -155,13 +155,21 @@ def render(
     return st
 
 
+def skill_cards(st: MagicMock) -> list[MagicMock]:
+    return [
+        call
+        for call in st.button.call_args_list
+        if call.kwargs.get("key", "").startswith("skill_banner_")
+    ]
+
+
 @pytest.mark.parametrize("query", ["DEL b", ""])
 def test_page(inventory: Path, query: str) -> None:
     st = render(inventory, query)
     st.write.assert_any_call("Total skills: 3")
     st.expander.assert_not_called()
     st.subheader.assert_not_called()
-    cards = st.button.call_args_list[5:]
+    cards = skill_cards(st)
     assert [c.kwargs["key"] for c in cards] == (
         ["skill_banner_b"]
         if query
@@ -201,9 +209,7 @@ def test_dialog(inventory: Path, action: str) -> None:
         assert original == saved
     else:
         assert (saved[2].practical, saved[2].theoretical) == ("Expert", "Basic")
-        assert (
-            "P: Expert · T: Basic" in render(inventory).button.call_args_list[6].args[0]
-        )
+        assert "P: Expert · T: Basic" in skill_cards(render(inventory))[1].args[0]
     assert before == inventory.read_bytes()
 
 
@@ -280,7 +286,7 @@ def test_grid_and_normalized_edit(inventory: Path) -> None:
     before = inventory.read_bytes()
     st = render(inventory, click="skill_banner_framework", action="Save Changes")
     assert [c.args[0] for c in st.columns.call_args_list] == [4, 4]
-    assert [c.kwargs["key"] for c in st.button.call_args_list[5:]] == [
+    assert [c.kwargs["key"] for c in skill_cards(st)] == [
         "skill_banner_" + k
         for k in ("language", "stable-hpc", "a", "c", "b", "framework")
     ]
@@ -293,7 +299,7 @@ def test_grid_and_normalized_edit(inventory: Path) -> None:
     for term in ["HIGH PERFORMANCE", "high-Performance"]:
         filtered = render(inventory, term)
         filtered.columns.assert_called_once_with(4, gap="xsmall")
-        assert [c.kwargs["key"] for c in filtered.button.call_args_list[5:]] == [
+        assert [c.kwargs["key"] for c in skill_cards(filtered)] == [
             "skill_banner_stable-hpc"
         ]
 

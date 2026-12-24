@@ -783,11 +783,6 @@ def main(argv: Sequence[str]) -> int:
         search.add_argument(
             "--" + name, type=Path, default=Path("private") / (name + ".toml")
         )
-    search.add_argument(
-        "--sync-leads",
-        action="store_true",
-        help="Sync after successful discovery once initialized",
-    )
     search.add_argument("--priority", type=Path)
     search.add_argument("--freshness", type=Path)
     mode = search.add_mutually_exclusive_group()
@@ -899,21 +894,4 @@ def main(argv: Sequence[str]) -> int:
     except (OSError, sqlite3.Error, ValueError) as exc:
         parser.error(str(exc))
     print("".join(c for c in output if c.isprintable() or c == "\n"))
-    if (
-        args.command == "daily"
-        and args.sync_leads
-        and not any((args.rescore, args.current, args.monitor, args.last, status))
-    ):
-        from job_scout.sheets.cli import main as sheets
-
-        try:
-            if sheets(["sync"], daily_only=True):
-                print(
-                    "Local search saved. Sheets sync needs attention.", file=sys.stderr
-                )
-        except Exception as exc:  # noqa: BLE001 - external service cannot invalidate discovery
-            print(
-                f"Local search saved. Sheets failed ({type(exc).__name__}).",
-                file=sys.stderr,
-            )
     return status

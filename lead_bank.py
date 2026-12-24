@@ -77,6 +77,31 @@ def import_leads(source: Path, target: Path, legacy: Path) -> int:
         return len(new)
 
 
+def is_archived(lead: Lead) -> bool:
+    return bool(
+        lead["Application queue"].strip() == "Archived"
+        or lead["Archived UTC"]
+        or lead["Archive reason"]
+        or lead["Lead status"].strip() == "Archived"
+    )
+
+
+def lead_overview(path: Path) -> list[tuple[str, str, str]]:
+    """Return one bucket, employer and raw location per stored lead."""
+    rows = []
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        for raw, ref in db.execute("SELECT fields,application_ref FROM leads"):
+            lead = _values(json.loads(raw))
+            if is_archived(lead):
+                bucket = "Archived"
+            elif ref:
+                bucket = "Other"
+            else:
+                bucket = lead_group(lead) or "Other"
+            rows.append((bucket, lead["Employer"], lead["Location"]))
+    return rows
+
+
 def lead_group(lead: Lead) -> str | None:
     tiers = {
         "Apply today": "Priority",
@@ -85,12 +110,7 @@ def lead_group(lead: Lead) -> str | None:
     }
     queue = lead["Application queue"].strip()
     status = lead["Lead status"].strip()
-    if (
-        queue == "Archived"
-        or lead["Archived UTC"]
-        or lead["Archive reason"]
-        or status in {"Applied", "Dismissed", "Archived"}
-    ):
+    if is_archived(lead) or status in {"Applied", "Dismissed"}:
         return None
     group = (
         tiers.get(queue, "Unclassified")

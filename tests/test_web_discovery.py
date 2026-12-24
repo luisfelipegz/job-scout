@@ -584,3 +584,32 @@ def test_order_cache_failure_is_atomic(files: tuple[Path, Path, Path]) -> None:
     ):
         scan(files, JOB)
     assert before == files[2].read_bytes()
+
+
+def test_history_and_archive_identity(files: tuple[Path, Path, Path]) -> None:
+    with closing(sqlite3.connect(files[1])) as db, db:
+        db.execute(
+            "UPDATE applications SET company=?,position=?,job_url=''",
+            ("ACME.", JOB.title.upper().replace(" ", "-")),
+        )
+    archived = replace(
+        JOB, job_id="arch", url="https://EXAMPLE.org/4/?ref=ad", requisition_id="R3"
+    )
+    first = replace(
+        JOB, job_id="first", url="https://example.org/first", requisition_id="R1"
+    )
+    second = replace(SECOND, requisition_id="R2")
+    with patch("web_shadow.batch", side_effect=lambda _, posts: ["{}"] * len(posts)):
+        result = scan(files, JOB, archived, first, second)
+    assert result["known"] == 2
+    with closing(sqlite3.connect(files[2])) as db:
+        assert {
+            json.loads(raw)["Source requisition ID"]
+            for (raw,) in db.execute("SELECT fields FROM leads WHERE job_id < 0")
+        } == {"R1", "R2"}
+        assert (
+            json.loads(
+                db.execute("SELECT fields FROM leads WHERE job_id=4").fetchone()[0]
+            )["Archive reason"]
+            == "Other"
+        )

@@ -7,14 +7,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from job_scout import lifecycle, registry, storage
-from job_scout.sheets.plan import digest, urlkey, urls
+from job_scout.posting_identity import name, urlkey, urls
+from job_scout.sheets.plan import digest
 
-
-def name(company: str, title: str) -> tuple[str, str]:
-    def words(value: str) -> str:
-        return " ".join(re.findall(r"[\w+#]+", value.casefold().replace("&", " and ")))
-
-    return words(company), words(title)
+__all__ = ["Match", "match", "name", "reconcile"]
 
 
 @dataclass(frozen=True)
