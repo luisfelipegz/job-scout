@@ -3,10 +3,11 @@
 import re
 import sqlite3
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 DATABASE = Path(__file__).resolve().parent / "private/web/applications.sqlite3"
 COLUMNS = (
@@ -46,6 +47,94 @@ class PossibleDuplicate(ValueError):
     """The user must confirm a distinct repeat application."""
 
 
+def _validate_details(company: str, position: str, applied: date | None) -> str:
+    if not company or not position or type(applied) is not date:
+        raise ValueError("Company, Position and Date Applied are required.")
+    if applied > date.today():
+        raise ValueError("Date Applied cannot be in the future.")
+    return applied.isoformat()
+
+
+def _validate_url(url: str) -> None:
+    if url:
+        try:
+            parts = urlsplit(url)
+            valid = (
+                parts.scheme in {"http", "https"} and parts.hostname and parts.port != 0
+            )
+        except ValueError:
+            valid = False
+        if not valid or any(c.isspace() for c in url):
+            raise ValueError(
+                "Enter a valid http:// or https:// job URL or leave it blank."
+            )
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def update_application(
+    path: Path,
+    identity: str,
+    original: Record,
+    company: str,
+    position: str,
+    location: str,
+    url: str,
+    applied: date | None,
+    cv: str | None,
+) -> bool:
+    """Update only metadata, guarding against stale dialogs and archived records."""
+    day = _validate_details(company.strip(), position.strip(), applied)
+    if cv and cv != original[5] and cv not in CV_LABELS:
+        raise ValueError("Choose a listed CV or leave CV Used blank.")
+    company, position, location, url = (
+        text if text == old else text.strip()
+        for text, old in zip(
+            (company, position, location, url), original[:4], strict=True
+        )
+    )
+    if url != original[3]:
+        for link in url.splitlines():
+            _validate_url(link.strip())
+    values = (company, position, location, url, day, cv or "")
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db,
+        db,
+    ):
+        db.execute("BEGIN IMMEDIATE")
+        if _archived(db, identity):
+            raise ValueError("This application has been removed from the tracker.")
+        row = db.execute(
+            "SELECT company,position,location,job_url,applied,cv FROM applications WHERE identity=?",
+            (identity,),
+        ).fetchone()
+        if row != original[:6]:
+            raise ValueError(
+                "Application details changed. Reopen the application before saving."
+            )
+        if row == values:
+            return False
+        for employer, role, links in db.execute(
+            "SELECT company,position,job_url FROM applications WHERE applied=? AND identity<>?",
+            (day, identity),
+        ):
+            if (
+                _normalize(company) == _normalize(employer)
+                and _normalize(position) == _normalize(role)
+                and (url == links or set(url.split()).intersection(links.split()))
+            ):
+                raise ValueError(
+                    "This application already exists. Check the date and job URL."
+                )
+        db.execute(
+            "UPDATE applications SET company=?,position=?,location=?,job_url=?,applied=?,cv=? WHERE identity=?",
+            (*values, identity),
+        )
+        return True
+
+
 def save_application(
     path: Path,
     company: str,
@@ -62,31 +151,13 @@ def save_application(
     company, position, location, url = (
         v.strip() for v in (company, position, location, url)
     )
-    if not company or not position or type(applied) is not date:
-        raise ValueError("Company, Position and Date Applied are required.")
-    if applied > date.today():
-        raise ValueError("Date Applied cannot be in the future.")
-    if url:
-        try:
-            parts = urlsplit(url)
-            valid = (
-                parts.scheme in {"http", "https"} and parts.hostname and parts.port != 0
-            )
-        except ValueError:
-            valid = False
-        if not valid or any(c.isspace() for c in url):
-            raise ValueError(
-                "Enter a valid http:// or https:// job URL or leave it blank."
-            )
+    day = _validate_details(company, position, applied)
+    _validate_url(url)
     identifiers = {label: code for code, label in CV_LABELS.items()}
     if stage not in STAGES or (cv_label and cv_label not in identifiers):
         raise ValueError("Choose a listed CV and stage or leave CV Used blank.")
     cv = identifiers[cv_label] if cv_label else ""
-    day = applied.isoformat()
     record = (company, position, location, url, day, cv, stage)
-
-    def normalize(text: str) -> str:
-        return " ".join(text.casefold().split())
 
     with (
         closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db,
@@ -97,9 +168,9 @@ def save_application(
         for employer, role, links, submitted in db.execute(
             "SELECT company,position,job_url,applied FROM applications"
         ):
-            same_role = normalize(company) == normalize(employer) and normalize(
+            same_role = _normalize(company) == _normalize(employer) and _normalize(
                 position
-            ) == normalize(role)
+            ) == _normalize(role)
             same_link = bool(url and url in links.split())
             if same_role and submitted == day and (same_link or url == links):
                 raise ValueError(
@@ -230,13 +301,14 @@ def location_label(value: str) -> str:
     return value
 
 
+def plain(value: str) -> str:
+    return re.sub(r"([\\`*_{}\[\]()<>#!|~$])", r"\\\1", value)
+
+
 def display(row: Record) -> dict[str, str]:
     """Escape tracker text for Streamlit Markdown and expose only explicit web URLs."""
     company, position, location, raw, applied, cv, stage = row
     links = re.findall(r"https?://[^\s<>]+", raw)
-
-    def plain(value: str) -> str:
-        return re.sub(r"([\\`*_{}\[\]()<>#!|~$])", r"\\\1", value)
 
     def link(i: int, url: str) -> str:
         label = "Open" if len(links) == 1 else f"Link {i}"
@@ -252,7 +324,7 @@ def display(row: Record) -> dict[str, str]:
                     plain(location_label(line)) for line in location.splitlines()
                 ),
                 " · ".join(link(i, url) for i, url in enumerate(links, 1)),
-                date.fromisoformat(applied).isoformat(),
+                date.fromisoformat(applied).isoformat() if applied else "",
                 plain(CV_LABELS.get(cv, cv)),
                 plain(stage),
             ),
@@ -261,7 +333,77 @@ def display(row: Record) -> dict[str, str]:
     )
 
 
-ACTIVE_STAGES = {"Applied", "Online Assessment", "Interview"}
+EDIT_STAGES = (
+    "Applied",
+    "HR Screening",
+    "Online Assessment",
+    "Technical Interview",
+    "Final Interview",
+    "Offer",
+    "Rejected",
+    "Withdrawn",
+)
+# Preserve the original generic Interview stage without assigning a subtype.
+ACTIVE_STAGES = {
+    "Applied",
+    "HR Screening",
+    "Online Assessment",
+    "Interview",
+    "Technical Interview",
+    "Final Interview",
+}
+
+
+def _archived(db: sqlite3.Connection, identity: str) -> bool:
+    return bool(
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archived_applications'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM archived_applications WHERE identity=?", (identity,)
+        ).fetchone()
+    )
+
+
+def update_stage(path: Path, identity: str, expected: str, stage: str | None) -> bool:
+    """Record an explicit transition atomically, rejecting stale dialog edits."""
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db,
+        db,
+    ):
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT stage FROM applications WHERE identity=?", (identity,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("Application no longer exists.")
+        if _archived(db, identity):
+            raise ValueError("This application has been removed from the tracker.")
+        current = row[0]
+        if stage == current:
+            return False
+        if stage not in EDIT_STAGES:
+            raise ValueError("Choose a valid new stage.")
+        if current != expected:
+            raise ValueError(
+                "The stage has changed. Reopen this application before saving."
+            )
+        db.execute("""CREATE TABLE IF NOT EXISTS stage_history (
+            id INTEGER PRIMARY KEY,
+            identity TEXT NOT NULL REFERENCES applications(identity),
+            previous_stage TEXT NOT NULL,
+            new_stage TEXT NOT NULL,
+            recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        db.execute(
+            "UPDATE applications SET stage=? WHERE identity=?", (stage, identity)
+        )
+        db.execute(
+            "INSERT INTO stage_history(identity,previous_stage,new_stage) VALUES(?,?,?)",
+            (identity, current, stage),
+        )
+        return True
 
 
 def group_applications(
@@ -300,3 +442,93 @@ def entry(row: Record) -> tuple[str, str]:
     order = ("Position", "Company", *COLUMNS[2:])
     details = "  \n".join(f"**{name}:** {fields[name]}" for name in order)
     return summary, details
+
+
+StageEvent = tuple[str, str, str]
+
+
+def stage_events(path: Path, visible: dict[str, Record]) -> dict[str, list[StageEvent]]:
+    """Read transitions once per page, including databases predating stage edits."""
+    result: dict[str, list[StageEvent]] = {}
+    if not visible:
+        return result
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_history'"
+        ).fetchone():
+            for identity, previous, new, timestamp in db.execute(
+                "SELECT identity,previous_stage,new_stage,recorded_at FROM stage_history "
+                "ORDER BY recorded_at,id"
+            ):
+                if identity in visible:
+                    result.setdefault(identity, []).append((previous, new, timestamp))
+    return result
+
+
+def progress_date(value: str | None) -> str:
+    """SQLite CURRENT_TIMESTAMP is UTC. Calendar-only dates have no timezone."""
+    if not value:
+        return "Date unknown"
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        instant = datetime.fromisoformat(value)
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=UTC)
+        day = instant.astimezone(ZoneInfo("America/Chicago")).date()
+    return f"{day:%b} {day.day}, {day.year}"
+
+
+def application_progress(
+    record: Record, events: list[StageEvent]
+) -> list[tuple[str, str]]:
+    """Return stage labels and local dates without changing the source events."""
+    applied, current = record[4], record[6]
+    rows: list[tuple[str, str]] = []
+
+    def point(stage: str, when: str, snapshot: str = "") -> None:
+        icon = {
+            "Rejected": ":red[✕]",
+            "Offer": ":blue[★]",
+            "Withdrawn": ":gray[−]",
+        }.get(stage, ":green[✓]" if stage in ACTIVE_STAGES else ":gray[•]")
+        label = plain(stage) if stage else "Unknown stage"
+        suffix = f" · *{snapshot}*" if snapshot else ""
+        rows.append((f"{icon} **{label}**{suffix}", progress_date(when)))
+
+    initial = events[0][0] if events else current
+    if applied:
+        point("Applied", applied)
+    if initial != "Applied" or not applied:
+        point(initial, "", "Prior snapshot" if events else "Current snapshot")
+    for _, stage, timestamp in events:
+        point(stage, timestamp)
+    if events and events[-1][1] != current:
+        point(current, "", "Current snapshot")
+    return rows
+
+
+def application_locations(value: str) -> set[str]:
+    """Match any listed location using the card's display vocabulary."""
+    return {name for line in value.splitlines() if (name := location_label(line))} or {
+        "Unspecified location"
+    }
+
+
+def filter_applications(
+    records: list[Record],
+    query: str = "",
+    stage: str | None = None,
+    cv: str | None = None,
+    location: str | None = None,
+) -> list[Record]:
+    """Keep the original records and their order for card actions."""
+    term = query.strip().casefold()
+    return [
+        row
+        for row in records
+        if (term in row[0].casefold() or term in row[1].casefold())
+        and (stage is None or row[6] == stage)
+        and (cv is None or row[5] == cv)
+        and (location is None or location in application_locations(row[2]))
+    ]

@@ -6,13 +6,28 @@ Job Scout lists public openings from Greenhouse, Lever, Ashby and SmartRecruiter
 
 Select **Applications** in the sidebar to browse your history, newest first.
 Active and rejected applications appear side by side. Other stages appear
-below when present. Expand a card to see the original stage, application date,
+below when present. Expand a card to see the current stage, application date,
 job links, CV used and location.
+
+Search by company or position and combine **Stage**, **CV Used** and
+**Location** filters. Stage matches the current stage. Column counts reflect
+matches while the total includes all non-deleted applications. Select
+**Clear Filters** to show the full list again.
 
 Use **+ Add Application** to record an application you already submitted.
 Save requires a company, position and submission date. If a similar record
 exists, save again only to confirm a separate submission. Exact duplicates
 are blocked.
+
+Use **Edit** to correct company, position, location, job links (one per line),
+submission date or CV. **Save Changes** keeps the same application ID and
+stage history. A corrected application may move in the list or fall outside
+the current filters.
+
+Use **Edit Stage** to record a transition. **Application Progress** shows the
+submission date and recorded changes in order. Transition dates use Chicago
+time. Historical snapshots with no recorded transition show **Date unknown**.
+Changing the submission date leaves transition timestamps intact.
 
 To remove a record from the visible lists and counts, expand its card,
 select **Delete**, then confirm **Delete Application**. The original record

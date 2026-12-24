@@ -8,14 +8,22 @@ import streamlit as st
 from application_bank import (
     CV_LABELS,
     DATABASE,
+    EDIT_STAGES,
     STAGES,
     PossibleDuplicate,
     Record,
+    StageEvent,
+    application_locations,
+    application_progress,
     archive_application,
     display,
     entry,
+    filter_applications,
     group_applications,
     save_application,
+    stage_events,
+    update_application,
+    update_stage,
     visible_applications,
 )
 
@@ -57,6 +65,64 @@ def add_application() -> None:
         st.rerun()
 
 
+@st.dialog("Edit Application")
+def edit_application(identity: str, record: Record) -> None:
+    company, position, location, url, day, cv, _ = record
+    options = ["", *CV_LABELS]
+    if cv and cv not in options:
+        options.append(cv)
+    with st.form(f"details_{identity}", border=False, enter_to_submit=False):
+        company = st.text_input("Company *", value=company)
+        position = st.text_input("Position *", value=position)
+        if "\n" in location:
+            location = st.text_area("Location", value=location, height=80)
+        else:
+            location = st.text_input("Location", value=location)
+        url = st.text_area(
+            "Job URL", value=url, height=80, placeholder="One URL per line"
+        )
+        applied = st.date_input(
+            "Date Applied *", value=date.fromisoformat(day) if day else None
+        )
+        selection = st.selectbox(
+            "CV Used",
+            options,
+            index=options.index(cv),
+            format_func=lambda code: CV_LABELS.get(code, code or "Unspecified CV"),
+        )
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            cancel = st.form_submit_button("Cancel")
+            save = st.form_submit_button("Save Changes", type="primary")
+    if cancel:
+        st.rerun()
+        return
+    if save:
+        try:
+            changed = update_application(
+                DATABASE,
+                identity,
+                record,
+                company,
+                position,
+                location,
+                url,
+                applied,
+                selection,
+            )
+        except ValueError as error:
+            st.error(str(error))
+            return
+        except sqlite3.Error:
+            st.error(
+                "Could not update the application. Check database access and try again."
+            )
+            return
+        st.session_state["details_result"] = (
+            "Application updated." if changed else "No changes made."
+        )
+        st.rerun()
+
+
 @st.dialog("Delete Application")
 def confirm_delete(identity: str, record: Record) -> None:
     fields = display(record)
@@ -80,14 +146,141 @@ def confirm_delete(identity: str, record: Record) -> None:
         st.rerun()
 
 
-def show_group(heading: str, records: list[Record], ids: dict[Record, str]) -> None:
+@st.dialog("Edit Stage")
+def edit_stage(identity: str, record: Record) -> None:
+    fields = display(record)
+    current = record[-1]
+    st.markdown(
+        f"**Position:** {fields['Position']}  \n**Company:** {fields['Company']}  \n"
+        f"**Current stage:** {fields['Stage']}"
+    )
+    with st.form(f"stage_{identity}", border=False, enter_to_submit=False):
+        stage = st.selectbox(
+            "New stage",
+            EDIT_STAGES,
+            index=EDIT_STAGES.index(current) if current in EDIT_STAGES else None,
+        )
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            cancel = st.form_submit_button("Cancel")
+            save = st.form_submit_button("Save Stage", type="primary")
+    if cancel:
+        st.rerun()
+    elif save:
+        try:
+            changed = update_stage(DATABASE, identity, current, stage)
+        except ValueError as error:
+            st.error(str(error))
+            return
+        except sqlite3.Error:
+            st.error("Could not save the stage. Check database access and try again.")
+            return
+        st.session_state["stage_result"] = (
+            "Stage updated." if changed else "Stage unchanged."
+        )
+        st.rerun()
+
+
+def clear_filters() -> None:
+    st.session_state.update(
+        bank_search="", bank_stage=None, bank_cv=None, bank_location=None
+    )
+
+
+def application_filters(records: list[Record]) -> list[Record]:
+    stages = sorted({row[6] for row in records}.difference(EDIT_STAGES))
+    cvs = sorted({row[5] for row in records}.difference(CV_LABELS))
+    locations = sorted(
+        {place for row in records for place in application_locations(row[2])}
+    )
+    controls = st.container(gap="xsmall")
+    query = controls.text_input(
+        "Search company or position",
+        key="bank_search",
+        placeholder="Search company or position...",
+        label_visibility="collapsed",
+        type="search",
+        live=True,
+    )
+    stage_col, cv_col, location_col = controls.columns(3)
+    stage = stage_col.selectbox(
+        "Stage",
+        [None, *EDIT_STAGES, *stages],
+        key="bank_stage",
+        format_func=lambda value: (
+            "All stages" if value is None else value or "Unspecified stage"
+        ),
+    )
+    cv = cv_col.selectbox(
+        "CV Used",
+        [None, *CV_LABELS, *cvs],
+        key="bank_cv",
+        format_func=lambda value: (
+            "All CVs"
+            if value is None
+            else CV_LABELS.get(value, value or "Unspecified CV")
+        ),
+    )
+    location = location_col.selectbox(
+        "Location",
+        [None, *locations],
+        key="bank_location",
+        format_func=lambda value: "All locations" if value is None else value,
+    )
+    return filter_applications(records, query, stage, cv, location)
+
+
+def show_group(
+    heading: str,
+    records: list[Record],
+    ids: dict[int, str],
+    transitions: dict[str, list[StageEvent]],
+) -> None:
     st.subheader(f"{heading} ({len(records)})", anchor=False)
     for record in records:
         summary, details = entry(record)
         with st.expander(summary, expanded=False):
-            st.markdown(details)
-            if st.button(":red[Delete]", type="tertiary", key=f"delete_{ids[record]}"):
-                confirm_delete(ids[record], record)
+            identity = ids[id(record)]
+            position, company, remaining = details.split("  \n", 2)
+            with st.container(gap=None):
+                info_col, actions_col = st.columns(
+                    [2, 1], vertical_alignment="center", gap="small"
+                )
+                with info_col:
+                    st.markdown(f"{position}  \n{company}")
+                with (
+                    actions_col,
+                    st.container(horizontal=True, horizontal_alignment="right"),
+                ):
+                    if st.button(
+                        "Edit", type="secondary", key=f"edit_details_{identity}"
+                    ):
+                        edit_application(identity, record)
+                    if st.button(
+                        "Delete",
+                        icon=":material/delete:",
+                        type="secondary",
+                        key=f"delete_{identity}",
+                    ):
+                        confirm_delete(identity, record)
+                st.markdown(remaining)
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown("**Application Progress**", width="stretch")
+                if st.button(
+                    "Edit Stage",
+                    icon=":material/edit:",
+                    type="secondary",
+                    key=f"edit_{identity}",
+                ):
+                    edit_stage(identity, record)
+            with st.container(gap=None):
+                for stage_label, event_date in application_progress(
+                    record, transitions.get(identity, [])
+                ):
+                    stage_col, date_col = st.columns([3, 2], gap="small")
+                    stage_col.markdown(stage_label)
+                    date_col.markdown(
+                        event_date, width="stretch", text_alignment="right"
+                    )
 
 
 section = st.session_state.get("section", st.query_params.get("page", "Home"))
@@ -109,6 +302,14 @@ st.html("""
     }
     .st-key-study_nav button :is(div, span) { justify-content: flex-start; }
     .st-key-study_nav button:hover { color: inherit; }
+    .st-key-applications :is([class*="st-key-edit_"], [class*="st-key-delete_"]) button {
+        min-height: 1.875rem;
+        padding: 0.125rem 0.625rem;
+    }
+    .st-key-applications [class*="st-key-delete_"] button {
+        color: #ff8585;
+        border-color: rgba(255, 133, 133, 0.5);
+    }
     .st-key-applications summary strong {
         display: block;
         font-size: 1rem;
@@ -147,19 +348,29 @@ if applications:
             add_application()
         if st.session_state.pop("application_saved", False):
             st.success("Application saved.")
+        if message := st.session_state.pop("details_result", None):
+            st.success(message)
+        if result := st.session_state.pop("stage_result", None):
+            st.success(result)
         visible = visible_applications(DATABASE)
         records = list(visible.values())
-        ids = {record: identity for identity, record in visible.items()}
-        st.write(f"Total applications: {len(records)}")
-        active, rejected, other = group_applications(records)
+        transitions = stage_events(DATABASE, visible)
+        ids = {id(record): identity for identity, record in visible.items()}
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.write(f"Total applications: {len(records)}")
+            st.button("Clear Filters", type="tertiary", on_click=clear_filters)
+        matches = application_filters(records)
+        if not matches:
+            st.write("No matching applications.")
+        active, rejected, other = group_applications(matches)
         left, right = st.columns(2, gap="medium")
         with left:
-            show_group(":green[✓] Active Applications", active, ids)
+            show_group(":green[✓] Active Applications", active, ids, transitions)
         with right:
-            show_group(":red[✕] Rejected Applications", rejected, ids)
+            show_group(":red[✕] Rejected Applications", rejected, ids, transitions)
         if other:
             with st.container(width=800):
-                show_group("Other Applications", other, ids)
+                show_group("Other Applications", other, ids, transitions)
 else:
     st.title("Job Scout")
     st.write(

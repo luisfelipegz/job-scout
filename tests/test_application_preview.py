@@ -23,6 +23,10 @@ def dialog(
     validate: bool = False,
 ) -> MagicMock:
     st = MagicMock()
+    st.container.return_value.text_input.return_value = ""
+    st.container.return_value.columns.return_value = [MagicMock() for _ in range(3)]
+    for col in st.container.return_value.columns.return_value:
+        col.selectbox.return_value = None
     st.session_state = {"section": "Applications"}
     st.dialog.return_value = lambda fn: fn
     st.button.side_effect = lambda label, **kw: label == "+ Add Application"
