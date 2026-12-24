@@ -5,6 +5,7 @@ from datetime import date
 
 import streamlit as st
 
+import web_shadow
 from application_bank import (
     CV_LABELS,
     DATABASE,
@@ -20,11 +21,37 @@ from application_bank import (
     entry,
     filter_applications,
     group_applications,
+    plain,
     save_application,
     stage_events,
     update_application,
     update_stage,
     visible_applications,
+)
+from lead_bank import (
+    ARCHIVE_REASONS,
+    FEEDBACK,
+    LEADS,
+    RATINGS,
+    Lead,
+    archive_lead,
+    feedback_text,
+    lead_entry,
+    model_action,
+    queues,
+    run_discovery,
+    save_feedback,
+    suggested_cv,
+    update_lead,
+)
+from skill_bank import (
+    LEVELS,
+    Skill,
+    add_skill,
+    load_skills,
+    remove_skill,
+    save_levels,
+    search_skills,
 )
 
 
@@ -283,12 +310,287 @@ def show_group(
                     )
 
 
+@st.dialog("Edit Lead")
+def edit_lead(lead: Lead, group: str) -> None:
+    current = suggested_cv(lead)
+    options = ["", *CV_LABELS.values()]
+    if current not in options:
+        options.append(current)
+    with st.form(f"lead_{lead['Job Scout ID']}", border=False, enter_to_submit=False):
+        company = st.text_input("Company", value=lead["Employer"])
+        position = st.text_input("Position", value=lead["Job title"])
+        location = st.text_input("Location", value=lead["Location"])
+        url = st.text_input("Job URL", value=lead["Application URL"])
+        cv = st.selectbox(
+            "Suggested CV",
+            options,
+            index=options.index(current),
+            format_func=lambda v: v or "Unspecified CV",
+        )
+        statuses = ["Priority", "Review"]
+        status = st.selectbox("Status", statuses, index=statuses.index(group))
+        notes = st.text_area("Notes", value=lead.get("Notes", ""), height=80)
+        concerns = st.text_area(
+            "Qualification Concerns", value=lead["Qualification check"], height=80
+        )
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            cancel = st.form_submit_button("Cancel")
+            save = st.form_submit_button("Save Changes", type="primary")
+    if cancel:
+        st.rerun()
+        return
+    if save:
+        try:
+            changed = update_lead(
+                LEADS,
+                lead,
+                company=company,
+                position=position,
+                location=location,
+                url=url,
+                cv=cv,
+                group=status,
+                notes=notes,
+                concerns=concerns,
+            )
+        except ValueError as error:
+            st.error(str(error))
+            return
+        except sqlite3.Error:
+            st.error("Could not update the lead. Check database access and try again.")
+            return
+        st.session_state["lead_result"] = (
+            "Lead updated." if changed else "No changes made."
+        )
+        st.rerun()
+
+
+@st.dialog("Archive Job")
+def confirm_archive(lead: Lead) -> None:
+    st.markdown(
+        f"**Position:** {plain(lead['Job title'])}  \n**Company:** {plain(lead['Employer'])}"
+    )
+    st.write(
+        "Archiving removes this job from the active queue and keeps its details and feedback. Choosing Applied does not create an application."
+    )
+    with st.form(
+        f"archive_job_{lead['Job Scout ID']}", border=False, enter_to_submit=False
+    ):
+        reason = st.radio("Archive reason", ARCHIVE_REASONS, index=None)
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            cancel = st.form_submit_button("Cancel")
+            confirm = st.form_submit_button("Archive Job", type="primary")
+    if cancel:
+        st.rerun()
+        return
+    if confirm:
+        try:
+            archive_lead(LEADS, lead, reason)
+        except ValueError as error:
+            st.error(str(error))
+            return
+        except sqlite3.Error:
+            st.error("Could not archive the job. Check database access and try again.")
+            return
+        st.session_state["lead_result"] = "Job archived."
+        st.rerun()
+
+
+@st.dialog("My Feedback")
+def lead_feedback(lead: Lead) -> None:
+    current = lead.get("Fit rating", "")
+    with st.form(
+        f"feedback_{lead['Job Scout ID']}", border=False, enter_to_submit=False
+    ):
+        rating = st.radio(
+            "Fit rating",
+            RATINGS,
+            index=RATINGS.index(current) if current in RATINGS else None,
+        )
+        explanation = st.text_area("Explanation (optional)", value=lead[FEEDBACK])
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            cancel = st.form_submit_button("Cancel")
+            save = st.form_submit_button("Save Feedback", type="primary")
+    if cancel:
+        st.rerun()
+        return
+    if save:
+        try:
+            changed = save_feedback(LEADS, lead, rating, explanation)
+        except ValueError as error:
+            st.error(str(error))
+            return
+        except sqlite3.Error:
+            st.error("Could not save feedback. Check database access and try again.")
+            return
+        st.session_state["lead_result"] = (
+            "Feedback saved." if changed else "No changes made."
+        )
+        st.rerun()
+
+
+def proficiency_fields(practical_value: str, theoretical_value: str) -> tuple[str, str]:
+    practical = st.selectbox(
+        "Practical proficiency",
+        LEVELS,
+        index=LEVELS.index(practical_value),
+        format_func=str.capitalize,
+    )
+    theoretical = st.selectbox(
+        "Theoretical proficiency",
+        LEVELS,
+        index=LEVELS.index(theoretical_value),
+        format_func=str.capitalize,
+    )
+    return practical, theoretical
+
+
+@st.dialog("Add Skill")
+def new_skill() -> None:
+    with st.form("new_skill", border=False, enter_to_submit=False):
+        name = st.text_input("Skill Name", value="")
+        practical, theoretical = proficiency_fields("none", "none")
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            cancel = st.form_submit_button("Cancel")
+            submit = st.form_submit_button("Add Skill", type="primary")
+    if cancel:
+        st.rerun()
+        return
+    if submit:
+        try:
+            add_skill(name, practical, theoretical)
+        except ValueError as error:
+            st.error(str(error))
+            return
+        except (sqlite3.Error, OSError):
+            st.error("Could not add this skill. Check the private Web database.")
+            return
+        st.session_state["reset_skill_search"] = True
+        st.rerun()
+
+
+@st.dialog("Remove Skill")
+def confirm_remove_skill(skill: Skill) -> None:
+    st.markdown(f"**{plain(skill.label)}**")
+    st.write(
+        "Removing this skill hides it from your active inventory. Its assessments, evidence and history are preserved."
+    )
+    with st.container(horizontal=True, horizontal_alignment="right"):
+        cancel = st.button("Cancel", key="cancel_remove_skill")
+        confirm = st.button("Remove Skill", key="confirm_remove_skill", type="primary")
+    if cancel:
+        st.rerun()
+        return
+    if confirm:
+        try:
+            remove_skill(skill)
+        except (sqlite3.Error, OSError):
+            st.error("Could not remove this skill. Check the private Web database.")
+            return
+        st.rerun()
+
+
+@st.dialog("Edit Skill")
+def edit_skill(skill: Skill) -> None:
+    st.markdown(f"**{plain(skill.label)}**")
+    with st.form(f"skill_{skill.identity}", border=False, enter_to_submit=False):
+        practical, theoretical = proficiency_fields(
+            skill.practical_value, skill.theoretical_value
+        )
+        with st.container(horizontal=True, horizontal_alignment="distribute"):
+            remove = st.form_submit_button(
+                "Remove Skill",
+                key="remove_skill_action",
+                type="secondary",
+                icon=":material/delete:",
+            )
+            with st.container(
+                key="skill_save_actions",
+                horizontal=True,
+                horizontal_alignment="right",
+                width="content",
+            ):
+                cancel = st.form_submit_button("Cancel")
+                save = st.form_submit_button("Save Changes", type="primary")
+    if remove:
+        st.session_state["remove_skill_id"] = skill.identity
+        st.rerun()
+        return
+    if cancel:
+        st.rerun()
+        return
+    if save:
+        try:
+            save_levels(skill, practical, theoretical)
+        except (sqlite3.Error, OSError, ValueError):
+            st.error(
+                "Could not save these levels. Check the private Web database and try again."
+            )
+            return
+        st.rerun()
+
+
+def model_controls(retrain: bool) -> None:
+    """Activation is separate from the candidate build and never runs discovery."""
+    try:
+        if retrain:
+            st.session_state.pop("candidate", None)
+            with st.spinner("Training and validating a private candidate…"):
+                st.session_state["candidate"] = model_action("train")
+        state = web_shadow.state(LEADS.parent.parent / "job-scout.sqlite3")
+        report = st.session_state.get("candidate")
+        if report:
+            st.caption(
+                f"Candidate {report['ref'][:16]} · {report['historical']} historical · {report['new']} new · "
+                f"{report['excluded']} excluded events ({report['conflicts']} conflicting jobs) · {report['skills']} skills"
+            )
+            before, after = report["before"], report["after"]
+            st.caption(
+                f"Grouped validation on {after['n']} shared jobs · Phase 6 → candidate · "
+                f"Balanced accuracy {before['balanced_accuracy']:.1%} → {after['balanced_accuracy']:.1%} · "
+                f"Macro F1 {before['macro_f1']:.3f} → {after['macro_f1']:.3f}. "
+                "Small retrospective sample. Few new ratings may offer little improvement."
+            )
+            if report.get("active_metrics"):
+                before, after = (
+                    report["active_metrics"]["before"],
+                    report["active_metrics"]["after"],
+                )
+                st.caption(
+                    f"Active → candidate on {after['n']} shared historical jobs · Balanced accuracy {before['balanced_accuracy']:.1%} → {after['balanced_accuracy']:.1%} · Macro F1 {before['macro_f1']:.3f} → {after['macro_f1']:.3f}"
+                )
+            if any(after[k] < before[k] for k in ("balanced_accuracy", "macro_f1")):
+                st.warning(
+                    "At least one validation metric declined. The current model remains active."
+                )
+            if report["ready"]:
+                st.caption(
+                    "Integrity and compatibility checks passed. Activation affects the next discovery run."
+                )
+                if st.button("Activate New Model", key="activate_candidate"):
+                    state = model_action("activate", report["ref"])
+                    st.session_state.pop("candidate", None)
+                    st.success(f"Activated {state['active'][:16]}.")
+            else:
+                st.caption("Identical to the active network. No activation needed.")
+        if state["previous"] and st.button("Roll Back Model", key="rollback_model"):
+            state = model_action("rollback", state["previous"])
+            st.session_state.pop("candidate", None)
+            st.success(f"Restored {state['active'][:16]}.")
+    except (RuntimeError, OSError, ValueError, KeyError) as exc:
+        st.error(
+            str(exc) if isinstance(exc, RuntimeError) else "Cannot verify model state."
+        )
+
+
 section = st.session_state.get("section", st.query_params.get("page", "Home"))
 applications = section == "Applications"
 
 st.set_page_config(
     page_title="Job Scout",
-    layout="wide" if applications else "centered",
+    layout="wide"
+    if section in {"Applications", "Job Discovery", "Skills"}
+    else "centered",
     initial_sidebar_state="auto",
 )
 st.sidebar.subheader("Job Scout", anchor=False)
@@ -302,10 +604,13 @@ st.html("""
     }
     .st-key-study_nav button :is(div, span) { justify-content: flex-start; }
     .st-key-study_nav button:hover { color: inherit; }
-    .st-key-applications :is([class*="st-key-edit_"], [class*="st-key-delete_"]) button {
+    .st-key-skill_save_actions button,
+    .st-key-remove_skill_action button,
+    .st-key-applications :is([class*="st-key-edit_"], [class*="st-key-delete_"], [class*="st-key-archive_lead_"]) button {
         min-height: 1.875rem;
         padding: 0.125rem 0.625rem;
     }
+    .st-key-remove_skill_action button,
     .st-key-applications [class*="st-key-delete_"] button {
         color: #ff8585;
         border-color: rgba(255, 133, 133, 0.5);
@@ -321,10 +626,48 @@ st.html("""
         opacity: 0.8;
         margin-right: 0.5rem;
     }
+    .st-key-skill_list { container-type: inline-size; }
+    @container (max-width: 66rem) {
+        .st-key-skill_list .stHorizontalBlock {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .st-key-skill_list .stColumn { width: 100%; min-width: 0; }
+    }
+    @container (max-width: 34rem) {
+        .st-key-skill_list .stHorizontalBlock { grid-template-columns: minmax(0, 1fr); }
+    }
+    .st-key-skill_list button {
+        min-height: 5.5rem;
+        overflow-wrap: anywhere;
+        justify-content: space-between;
+        text-align: left;
+        padding: 0.45rem 0.8rem;
+    }
+    .st-key-skill_list button > *,
+    .st-key-skill_list button [data-has-shortcut] {
+        width: 100%;
+        min-width: 0;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .st-key-skill_list button p { text-align: left; margin: 0; }
+    .st-key-skill_list button strong { display: block; font-size: 1rem; }
+    .st-key-skill_list button em {
+        display: block;
+        font-style: normal;
+        font-size: 0.875rem;
+        opacity: 0.8;
+    }
     </style>
 """)
 with st.sidebar.container(key="study_nav", gap="xsmall"):
-    for name, icon in (("Home", "home"), ("Applications", "work")):
+    for name, icon in (
+        ("Home", "home"),
+        ("Applications", "work"),
+        ("Job Discovery", "travel_explore"),
+        ("Skills", "school"),
+    ):
         st.button(
             name,
             icon=f":material/{icon}:",
@@ -371,6 +714,145 @@ if applications:
         if other:
             with st.container(width=800):
                 show_group("Other Applications", other, ids, transitions)
+elif section == "Job Discovery":
+    with (
+        st.container(horizontal_alignment="center"),
+        st.container(width=1600, key="applications"),
+    ):
+        st.title("Job Scout")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.header("Job Discovery", anchor=False, width="stretch")
+            discover = st.button(
+                "Discover More Jobs", type="primary", key="discover_jobs"
+            )
+            retrain = st.button("Retrain Neural Network", key="retrain_network")
+        if discover:
+            try:
+                with st.spinner("Searching live employer boards…"):
+                    summary = run_discovery()
+                st.write(summary)
+            except RuntimeError as error:
+                st.error(str(error))
+        if not discover:
+            model_controls(retrain)
+        if message := st.session_state.pop("lead_result", None):
+            st.success(message)
+        try:
+            leads = queues()
+        except sqlite3.Error:
+            st.error("The private Job Discovery snapshot is unavailable.")
+        else:
+            if leads["Unclassified"]:
+                st.warning(
+                    f"{len(leads['Unclassified'])} unclassified leads held outside the active queues."
+                )
+            for column, group, icon in zip(
+                st.columns(2, gap="medium"),
+                ("Priority", "Review"),
+                (":green[★]", ":blue[◇]"),
+                strict=True,
+            ):
+                with column:
+                    st.subheader(f"{icon} {group} ({len(leads[group])})", anchor=False)
+                    for lead in leads[group]:
+                        label, body = lead_entry(lead, group)
+                        with st.expander(label, expanded=False):
+                            position, company, remaining = body.split("  \n", 2)
+                            with st.container(gap=None):
+                                info, actions = st.columns(
+                                    [2, 1], vertical_alignment="center", gap="small"
+                                )
+                                info.markdown(f"{position}  \n{company}")
+                                with (
+                                    actions,
+                                    st.container(
+                                        horizontal=True, horizontal_alignment="right"
+                                    ),
+                                ):
+                                    if st.button(
+                                        "Edit",
+                                        type="secondary",
+                                        key=f"edit_lead_{lead['Job Scout ID']}",
+                                    ):
+                                        edit_lead(lead, group)
+                                    if st.button(
+                                        "Archive",
+                                        icon=":material/archive:",
+                                        type="secondary",
+                                        key=f"archive_lead_{lead['Job Scout ID']}",
+                                    ):
+                                        confirm_archive(lead)
+                                st.markdown(remaining)
+                            feedback = feedback_text(lead)
+                            with st.container(
+                                horizontal=True, vertical_alignment="center"
+                            ):
+                                st.markdown("**My Feedback**", width="stretch")
+                                if st.button(
+                                    "Edit Feedback" if feedback else "Add Feedback",
+                                    icon=":material/edit:"
+                                    if feedback
+                                    else ":material/add:",
+                                    type="secondary",
+                                    key=f"edit_feedback_{lead['Job Scout ID']}",
+                                ):
+                                    lead_feedback(lead)
+                            if feedback:
+                                st.markdown(feedback)
+
+elif section == "Skills":
+    with (
+        st.container(horizontal_alignment="center"),
+        st.container(width=1600, key="applications"),
+    ):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.title("Skills", width="stretch")
+            adding = st.button("+ Add Skill", type="primary", key="add_skill")
+        try:
+            skills = load_skills()
+        except (sqlite3.Error, ValueError):
+            st.error("Unable to load the private skills inventory.")
+        else:
+            pending = st.session_state.pop("remove_skill_id", None)
+            if adding:
+                new_skill()
+            elif pending:
+                selected = next(
+                    (item for item in skills if item.identity == pending), None
+                )
+                if selected is not None:
+                    confirm_remove_skill(selected)
+            if st.session_state.pop("reset_skill_search", False):
+                st.session_state["skill_search"] = ""
+            st.write(f"Total skills: {len(skills)}")
+            query = st.text_input(
+                "Search skills",
+                placeholder="Search skills...",
+                key="skill_search",
+                type="search",
+                live=True,
+                label_visibility="collapsed",
+            )
+            matches_skills = search_skills(skills, query)
+            if not matches_skills:
+                st.write("No matching skills.")
+            with st.container(key="skill_list", gap="xsmall"):
+                for start in range(0, len(matches_skills), 4):
+                    columns = st.columns(4, gap="xsmall")
+                    for column, skill in zip(
+                        columns, matches_skills[start : start + 4], strict=False
+                    ):
+                        with column:
+                            if st.button(
+                                f"**{plain(skill.label)}** *P: {skill.practical} · T: {skill.theoretical}*",
+                                key=f"skill_banner_{skill.identity}",
+                                width="stretch",
+                                icon=":material/edit:",
+                                icon_position="right",
+                                wrap=True,
+                            ):
+                                edit_skill(skill)
+
 else:
     st.title("Job Scout")
     st.write(

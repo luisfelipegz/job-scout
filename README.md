@@ -38,6 +38,22 @@ Applications uses `private/web/applications.sqlite3`. A fresh checkout
 requires a local copy of this private database to use the Applications page.
 Changes stay local and leave Legacy and Google Sheets untouched.
 
+In **Skills**, search, add, edit or hide skills. Web saves changes privately
+and reads the original Legacy inventory without editing it.
+
+In **Job Discovery**, use **Discover More Jobs** to search configured boards.
+Fit-v3 selects leads and assigns Priority or Review. The active neural model
+helps order leads within each queue. Missing predictions preserve their
+positions. Use **My Feedback** to record a fit rating and optional explanation.
+
+**Retrain Neural Network** runs separately. It uses approved historical grades,
+eligible explicit Web ratings, current Skills and verified project evidence.
+Review the grouped validation results before selecting **Activate New Model**.
+The next discovery uses the selected model. **Roll Back Model** restores
+the previous version. See [training data](docs/TRAINING_DATASET.md) for details.
+These workflows require private local data and model artifacts. The neural
+worker uses `/opt/anaconda3/bin/python3` with NumPy, scikit-learn and threadpoolctl.
+
 For a fresh checkout, run these commands once from the repository root with
 Python 3.12 or newer. Skip this step if the web environment is already installed.
 

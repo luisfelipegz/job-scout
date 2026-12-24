@@ -20,3 +20,8 @@ testpaths = ["tests"]
 
 [tool.mypy]
 strict = true
+
+# The local scientific Python environment ships these libraries without stubs.
+[[tool.mypy.overrides]]
+module = ["scipy", "scipy.stats", "sklearn", "sklearn.exceptions", "sklearn.impute", "sklearn.linear_model", "sklearn.metrics", "sklearn.neural_network", "sklearn.pipeline", "sklearn.preprocessing", "threadpoolctl"]
+ignore_missing_imports = true
