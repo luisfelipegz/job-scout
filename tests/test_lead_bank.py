@@ -5,17 +5,20 @@ import runpy
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from application_bank import SCHEMA, save_application, visible_applications
 from lead_bank import (
     ARCHIVE_REASONS,
     FEEDBACK,
     HEADERS,
     RATINGS,
     Lead,
+    apply_lead,
     archive_lead,
     feedback_text,
     import_leads,
@@ -142,12 +145,15 @@ def test_page(files: tuple[Path, Path, Path]) -> None:
         "Statistics",
         "Discover More Jobs",
         "Retrain Neural Network",
+        "Apply",
         "Edit",
         "Archive",
         "Edit Feedback",
+        "Apply",
         "Edit",
         "Archive",
         "Edit Feedback",
+        "Apply",
         "Edit",
         "Archive",
         "Edit Feedback",
@@ -457,3 +463,176 @@ def test_retraining_requires_separate_activation(ready: bool) -> None:
             runpy.run_path(str(Path(__file__).parents[1] / "app.py"))
             action.assert_called_with("activate", "demo")
         search.assert_not_called()
+
+
+@pytest.fixture
+def banks(tmp_path: Path) -> tuple[Path, Path, Lead]:
+    apps, leads = tmp_path / "apps.db", tmp_path / "leads.db"
+    selected = lead(-1, "Worth reviewing") | {
+        "Original description": "Exact\ntext",
+        "Source keys": json.dumps(["stable-posting"]),
+        "Neural metadata": "original",
+    }
+    with closing(sqlite3.connect(apps)) as db:
+        db.execute(SCHEMA)
+    with closing(sqlite3.connect(leads)) as db, db:
+        db.execute(
+            "CREATE TABLE leads(job_id INTEGER PRIMARY KEY,fields TEXT,application_ref TEXT)"
+        )
+        db.executemany(
+            "INSERT INTO leads VALUES(?,?,NULL)",
+            [(-1, json.dumps(selected)), (2, json.dumps(lead(2, "Apply today")))],
+        )
+    return apps, leads, selected
+
+
+@pytest.mark.parametrize(
+    "action,submitted,rating",
+    [
+        ("Cancel", True, RATINGS[1]),
+        ("Save", False, RATINGS[1]),
+        ("Save", True, None),
+        ("Save", True, RATINGS[1]),
+    ],
+)
+def test_apply_dialog(
+    banks: tuple[Path, Path, Lead], action: str, submitted: bool, rating: str | None
+) -> None:
+    apps, leads, selected = banks
+    before = (apps.read_bytes(), leads.read_bytes())
+    st = MagicMock()
+    st.session_state = {"section": "Job Discovery"}
+    st.dialog.return_value = lambda fn: fn
+    st.button.side_effect = lambda label, **kw: kw.get("key") == "apply_lead_-1"
+    st.columns.return_value = MagicMock(), MagicMock()
+    st.text_input.side_effect = lambda label, value, **kw: (
+        "Edited" if label == "Company *" else value
+    )
+    st.selectbox.side_effect = ["ML", "Applied"]
+    st.date_input.return_value = date.today()
+    st.checkbox.return_value = submitted
+    st.radio.return_value = rating
+    st.text_area.return_value = "Added context"
+    st.form_submit_button.side_effect = lambda label, **kw: label == action
+    with (
+        patch.dict(sys.modules, {"streamlit": st}),
+        patch("lead_bank.queues", return_value=queues(leads)),
+        patch("lead_bank.LEADS", leads),
+        patch("application_bank.DATABASE", apps),
+    ):
+        runpy.run_path(str(Path(__file__).parents[1] / "app.py"))
+    assert [c.kwargs["value"] for c in st.text_input.call_args_list] == [
+        selected[k] for k in ("Employer", "Job title", "Location", "Application URL")
+    ]
+    assert st.selectbox.call_args_list[0].kwargs["index"] == 1
+    st.warning.assert_called_once()
+    assert st.radio.call_args.kwargs["index"] is None
+    if action == "Cancel" or not submitted or not rating:
+        assert (apps.read_bytes(), leads.read_bytes()) == before
+        if action == "Save":
+            st.error.assert_called_once()
+        return
+    with closing(sqlite3.connect(leads)) as db:
+        raw, ref = db.execute(
+            "SELECT fields,application_ref FROM leads WHERE job_id=-1"
+        ).fetchone()
+        assert db.execute(
+            "SELECT fields,application_ref FROM leads WHERE job_id=2"
+        ).fetchone() == (json.dumps(lead(2, "Apply today")), None)
+    saved = json.loads(raw)
+    assert saved["Archive reason"] == "Applied" and saved["Archived UTC"]
+    assert (
+        saved["Fit rating"] == rating
+        and saved[FEEDBACK] == "Personal note\nAdded context"
+    )
+    assert all(
+        saved[k] == v
+        for k, v in selected.items()
+        if k not in (FEEDBACK, "Archive reason", "Archived UTC")
+    )
+    assert not queues(leads)["Review"]
+    assert visible_applications(apps) == {
+        json.loads(ref)["identity"]: (
+            "Edited",
+            "Scientist",
+            "Chicago / IL",
+            selected["Application URL"],
+            date.today().isoformat(),
+            "CV-ML-01",
+            "Applied",
+        )
+    }
+    with pytest.raises(ValueError, match="already linked"):
+        record(banks)
+    assert len(visible_applications(apps)) == 1
+
+
+def record(banks: tuple[Path, Path, Lead], company: str = "Example") -> str:
+    return apply_lead(
+        *banks,
+        company,
+        "Scientist",
+        "",
+        "",
+        date.today(),
+        None,
+        "Applied",
+        submitted=True,
+        rating=RATINGS[0],
+        explanation="new",
+        confirmed=True,
+    )
+
+
+def test_apply_existing_feedback_and_identity(banks: tuple[Path, Path, Lead]) -> None:
+    apps, leads, original = banks
+    save_feedback(leads, original, RATINGS[2], "existing")
+    with pytest.raises(ValueError, match="changed"):
+        record(banks)
+    updated = queues(leads)["Review"][0]
+    record((apps, leads, updated))
+    with closing(sqlite3.connect(leads)) as db, db:
+        saved = json.loads(
+            db.execute("SELECT fields FROM leads WHERE job_id=-1").fetchone()[0]
+        )
+        for k in ("Fit rating", FEEDBACK, "Original feedback"):
+            assert saved[k] == updated[k]
+        other = lead(2, "Apply today") | {
+            "Source keys": original["Source keys"],
+            "Application URL": "",
+        }
+        db.execute("UPDATE leads SET fields=? WHERE job_id=2", (json.dumps(other),))
+    with pytest.raises(ValueError, match="already associated"):
+        record((apps, leads, other), "Different")
+    assert len(visible_applications(apps)) == 1
+
+
+def test_apply_equivalent_url(banks: tuple[Path, Path, Lead]) -> None:
+    apps, leads, _ = banks
+    save_application(
+        apps,
+        "Other",
+        "Title",
+        "",
+        "https://EXAMPLE.org/jobs/1/?utm_source=x",
+        date.today(),
+        None,
+        "Interview",
+    )
+    with pytest.raises(ValueError, match="already associated"):
+        record(banks)
+    assert len(visible_applications(apps)) == 1 and queues(leads)["Review"]
+
+
+def test_apply_rollback(banks: tuple[Path, Path, Lead]) -> None:
+    apps, leads, _ = banks
+    with pytest.raises(ValueError, match="required"):
+        record(banks, " ")
+    with closing(sqlite3.connect(leads)) as db:
+        db.execute(
+            "CREATE TRIGGER fail AFTER UPDATE ON leads BEGIN SELECT RAISE(ABORT,'link failed'); END"
+        )
+    before = leads.read_bytes()
+    with pytest.raises(sqlite3.IntegrityError, match="link failed"):
+        record(banks)
+    assert not visible_applications(apps) and leads.read_bytes() == before

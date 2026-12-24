@@ -5,12 +5,26 @@ import json
 import sqlite3
 import subprocess
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import web_shadow
-from application_bank import CV_LABELS, DATABASE, _validate_url, display, plain
+from application_bank import (
+    CV_LABELS,
+    DATABASE,
+    _validate_url,
+    application_record,
+    display,
+    insert_application,
+    plain,
+)
+
+if TYPE_CHECKING:
+    from job_scout.posting_identity import urls
+else:
+    # Streamlit runs from the checkout without installing the Legacy package.
+    from src.job_scout.posting_identity import urls
 
 LEADS = DATABASE.with_name("leads.sqlite3")
 Lead = dict[str, str]
@@ -201,14 +215,111 @@ def archive_lead(path: Path, original: Lead, reason: str | None) -> None:
     """Hide an active lead without replacing its queue, feedback or application link."""
     if reason not in ARCHIVE_REASONS or reason is None:
         raise ValueError("Choose an archive reason.")
-    _save_fields(
-        path,
-        original,
-        {
-            "Archive reason": reason,
-            "Archived UTC": datetime.now(UTC).isoformat(timespec="seconds"),
-        },
+    _save_fields(path, original, _archive_fields(reason))
+
+
+def _archive_fields(reason: str) -> Lead:
+    return {
+        "Archive reason": reason,
+        "Archived UTC": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def _posting_keys(lead: Lead) -> set[str]:
+    keys = urls(lead["Application URL"]) | set(
+        json.loads(lead.get("Source keys", "[]"))
     )
+    source = [lead.get(k) for k in ("Source", "Source board ID", "Source job ID")]
+    if all(source):
+        keys.add(json.dumps(source))
+    return keys
+
+
+def apply_lead(
+    applications: Path,
+    leads: Path,
+    original: Lead,
+    company: str,
+    position: str,
+    location: str,
+    url: str,
+    applied: date | None,
+    cv_label: str | None,
+    stage: str,
+    *,
+    submitted: bool,
+    rating: str | None,
+    explanation: str,
+    confirmed: bool = False,
+) -> str:
+    """Record an external submission and its feedback in one SQLite transaction."""
+    if not submitted:
+        raise ValueError("Confirm that you submitted the employer application first.")
+    record = application_record(
+        company, position, location, url, applied, cv_label, stage
+    )
+    changes = _archive_fields("Applied")
+    if original.get("Fit rating") not in RATINGS:
+        if rating not in RATINGS or rating is None:
+            raise ValueError("Choose a fit rating.")
+        if original.get("Fit rating"):
+            raise ValueError("Review the existing rating in My Feedback first.")
+        changes["Fit rating"] = rating
+        if explanation.strip():
+            changes[FEEDBACK] = "\n".join(
+                filter(None, (original[FEEDBACK], explanation.strip()))
+            )
+    key = int(original["Job Scout ID"])
+    with (
+        closing(
+            sqlite3.connect(applications.as_uri() + "?mode=rw", uri=True, timeout=3)
+        ) as db,
+        db,
+    ):
+        db.execute("ATTACH DATABASE ? AS discovery", (leads.as_uri() + "?mode=rw",))
+        db.execute("BEGIN IMMEDIATE")
+        # SQLite's atomic multi-file commit requires on-disk rollback journals.
+        for schema in ("main", "discovery"):
+            if db.execute(f"PRAGMA {schema}.journal_mode").fetchone()[0] not in (
+                "delete",
+                "persist",
+                "truncate",
+            ):
+                raise ValueError(
+                    "Cannot safely save across these database journal modes."
+                )
+        row = db.execute(
+            "SELECT fields,application_ref FROM discovery.leads WHERE job_id=?", (key,)
+        ).fetchone()
+        if not row or row[1] or lead_group(original) not in ("Priority", "Review"):
+            raise ValueError("Lead unavailable or already linked to an application.")
+        stored = json.loads(row[0])
+        if _values(stored) != original:
+            raise ValueError("This lead has changed. Reopen it before saving.")
+        keys = _posting_keys(original) | urls(url)
+        if any(
+            keys & urls(links)
+            for (links,) in db.execute("SELECT job_url FROM applications")
+        ) or any(
+            keys & _posting_keys(_values(json.loads(raw)))
+            for (raw,) in db.execute(
+                "SELECT fields FROM discovery.leads WHERE application_ref IS NOT NULL AND application_ref != ''"
+            )
+        ):
+            raise ValueError("This posting is already associated with an application.")
+        identity = insert_application(db, record, confirmed=confirmed)
+        stored.update(changes)
+        updated = db.execute(
+            "UPDATE discovery.leads SET fields=?,application_ref=? WHERE job_id=?",
+            (
+                json.dumps(stored, sort_keys=True),
+                json.dumps({"identity": identity}),
+                key,
+            ),
+        )
+        if updated.rowcount != 1:
+            raise sqlite3.IntegrityError("Lead link failed")
+        return identity
 
 
 def _save_fields(path: Path, original: Lead, changes: Lead) -> bool:

@@ -148,6 +148,26 @@ def save_application(
     confirmed: bool = False,
 ) -> None:
     """Validate and insert one submitted application without replacing history."""
+    record = application_record(
+        company, position, location, url, applied, cv_label, stage
+    )
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db,
+        db,
+    ):
+        db.execute("BEGIN IMMEDIATE")
+        insert_application(db, record, confirmed=confirmed)
+
+
+def application_record(
+    company: str,
+    position: str,
+    location: str,
+    url: str,
+    applied: date | None,
+    cv_label: str | None,
+    stage: str,
+) -> Record:
     company, position, location, url = (
         v.strip() for v in (company, position, location, url)
     )
@@ -157,34 +177,39 @@ def save_application(
     if stage not in STAGES or (cv_label and cv_label not in identifiers):
         raise ValueError("Choose a listed CV and stage or leave CV Used blank.")
     cv = identifiers[cv_label] if cv_label else ""
-    record = (company, position, location, url, day, cv, stage)
+    return (company, position, location, url, day, cv, stage)
 
-    with (
-        closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db,
-        db,
+
+def insert_application(
+    db: sqlite3.Connection, record: Record, *, confirmed: bool
+) -> str:
+    """Insert inside the caller's transaction and return the new stable identity."""
+    company, position, _, url, day, _, _ = record
+    possible = False
+    for employer, role, links, submitted in db.execute(
+        "SELECT company,position,job_url,applied FROM applications"
     ):
-        db.execute("BEGIN IMMEDIATE")
-        possible = False
-        for employer, role, links, submitted in db.execute(
-            "SELECT company,position,job_url,applied FROM applications"
-        ):
-            same_role = _normalize(company) == _normalize(employer) and _normalize(
-                position
-            ) == _normalize(role)
-            same_link = bool(url and url in links.split())
-            if same_role and submitted == day and (same_link or url == links):
-                raise ValueError(
-                    "This application already exists. Check the date and job URL."
-                )
-            possible |= same_role or same_link
-        if possible and not confirmed:
-            raise PossibleDuplicate(
-                "A similar application exists. Click Save again only if this is a separate submission."
+        same_role = _normalize(company) == _normalize(employer) and _normalize(
+            position
+        ) == _normalize(role)
+        same_link = bool(url and url in links.split())
+        if same_role and submitted == day and (same_link or url == links):
+            raise ValueError(
+                "This application already exists. Check the date and job URL."
             )
-        db.execute(
-            "INSERT INTO applications (identity,company,position,location,job_url,applied,cv,stage) VALUES (?,?,?,?,?,?,?,?)",
-            (uuid4().hex, *record),
+        possible |= same_role or same_link
+    if possible and not confirmed:
+        raise PossibleDuplicate(
+            "A similar application exists. Click Save again only if this is a separate submission."
         )
+    identity = uuid4().hex
+    inserted = db.execute(
+        "INSERT INTO applications (identity,company,position,location,job_url,applied,cv,stage) VALUES (?,?,?,?,?,?,?,?)",
+        (identity, *record),
+    )
+    if inserted.rowcount != 1:
+        raise sqlite3.IntegrityError("Application insert failed")
+    return identity
 
 
 def import_snapshot(source: Path, target: Path) -> int:

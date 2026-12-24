@@ -39,6 +39,7 @@ from lead_bank import (
     LEADS,
     RATINGS,
     Lead,
+    apply_lead,
     archive_lead,
     feedback_text,
     lead_entry,
@@ -62,15 +63,47 @@ from skill_bank import (
 
 
 @st.dialog("Add Application")
-def add_application() -> None:
-    with st.form("add_application", border=False, enter_to_submit=False):
-        company = st.text_input("Company *")
-        position = st.text_input("Position *")
-        location = st.text_input("Location")
-        url = st.text_input("Job URL", placeholder="https://…").strip()
+def add_application(lead: Lead | None = None) -> None:
+    initial = lead or {}
+    form_id = "add_application"
+    if lead:
+        form_id = f"apply_{lead['Job Scout ID']}"
+        st.caption(
+            "Job Scout only records applications locally. Submit separately with the employer first."
+        )
+        link = display(("", "", "", lead["Application URL"], "", "", ""))["Job URL"]
+        if link:
+            st.markdown(f"**Employer application:** {link}")
+    choices = list(CV_LABELS.values())
+    suggestion = suggested_cv(lead) if lead else ""
+    rating = None
+    explanation = ""
+    submitted = False
+    with st.form(form_id, border=False, enter_to_submit=False):
+        company = st.text_input("Company *", value=initial.get("Employer", ""))
+        position = st.text_input("Position *", value=initial.get("Job title", ""))
+        location = st.text_input("Location", value=initial.get("Location", ""))
+        url = st.text_input(
+            "Job URL", value=initial.get("Application URL", ""), placeholder="https://…"
+        ).strip()
         applied = st.date_input("Date Applied *", value=date.today())
-        cv = st.selectbox("CV Used", list(CV_LABELS.values()), index=None)
+        cv = st.selectbox(
+            "CV Used",
+            choices,
+            index=choices.index(suggestion) if suggestion in choices else None,
+        )
         stage = st.selectbox("Stage", list(STAGES))
+        if lead:
+            st.markdown("**My Feedback**")
+            if previous := feedback_text(lead):
+                st.markdown(previous)
+            if lead.get("Fit rating") not in RATINGS:
+                st.warning(
+                    "A fit rating is required before saving and archiving this lead."
+                )
+                rating = st.radio("Fit rating", RATINGS, index=None)
+                explanation = st.text_area("Explanation (optional)")
+            submitted = st.checkbox("I submitted this application to the employer.")
         with st.container(horizontal=True, horizontal_alignment="right"):
             cancel = st.form_submit_button("Cancel")
             save = st.form_submit_button("Save", type="primary")
@@ -79,11 +112,24 @@ def add_application() -> None:
         st.rerun()
     if save:
         draft = (company, position, location, url, applied, cv, stage)
-        confirmed = st.session_state.pop("repeat_application", None) == draft
+        request = (form_id, draft)
+        confirmed = st.session_state.pop("repeat_application", None) == request
         try:
-            save_application(DATABASE, *draft, confirmed=confirmed)
+            if lead:
+                apply_lead(
+                    DATABASE,
+                    LEADS,
+                    lead,
+                    *draft,
+                    submitted=submitted,
+                    rating=rating,
+                    explanation=explanation,
+                    confirmed=confirmed,
+                )
+            else:
+                save_application(DATABASE, *draft, confirmed=confirmed)
         except PossibleDuplicate as error:
-            st.session_state["repeat_application"] = draft
+            st.session_state["repeat_application"] = request
             st.warning(str(error))
             return
         except ValueError as error:
@@ -94,7 +140,12 @@ def add_application() -> None:
                 "Could not save the application. Check database access and try again."
             )
             return
-        st.session_state["application_saved"] = True
+        if lead:
+            st.session_state["lead_result"] = (
+                "Application saved. Lead archived as Applied."
+            )
+        else:
+            st.session_state["application_saved"] = True
         st.rerun()
 
 
@@ -719,7 +770,7 @@ st.html("""
     .st-key-study_nav button:hover { color: inherit; }
     .st-key-skill_save_actions button,
     .st-key-remove_skill_action button,
-    .st-key-applications :is([class*="st-key-edit_"], [class*="st-key-delete_"], [class*="st-key-archive_lead_"]) button {
+    .st-key-applications :is([class*="st-key-apply_lead_"], [class*="st-key-edit_"], [class*="st-key-delete_"], [class*="st-key-archive_lead_"]) button {
         min-height: 1.875rem;
         padding: 0.125rem 0.625rem;
     }
@@ -883,6 +934,12 @@ elif section == "Job Discovery":
                                         horizontal=True, horizontal_alignment="right"
                                     ),
                                 ):
+                                    if st.button(
+                                        "Apply",
+                                        key=f"apply_lead_{lead['Job Scout ID']}",
+                                    ):
+                                        st.session_state.pop("repeat_application", None)
+                                        add_application(lead)
                                     if st.button(
                                         "Edit",
                                         type="secondary",

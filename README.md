@@ -56,6 +56,11 @@ follow its link or edit the details and queue. **My Feedback** records a fit
 rating and an optional explanation. Keep employer outcomes in Applications.
 **Archive** removes a lead from the active queues and retains its history and feedback.
 
+Select **Apply** to open a prefilled application form. Submit separately on the
+employer’s website. Job Scout only records the application locally. Check the
+details, add a fit rating if missing, confirm you submitted, then select **Save**.
+Saving links the application to the lead and archives the lead as **Applied**.
+
 ### Discover More Jobs
 
 This button searches live employer feeds. The Web worker checks its six-board
