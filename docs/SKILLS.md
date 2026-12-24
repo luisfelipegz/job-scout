@@ -2,6 +2,26 @@
 
 The long-term question is which skills would improve realistic opportunities for a given learning budget. VI-A measures observed demand only. Popularity and marginal benefit are different quantities.
 
+## Web Recommended Skills
+
+Statistics reads visible applications, active leads and effective Web Skills.
+An application needs a verified historical link or an unambiguous URL match
+with normalized employer and title. Archived leads can supply retained text
+for a matched application only. Missing, short or apparently truncated text
+is excluded. A Web snapshot must pass its description hash check.
+
+The existing extractor and qualification interpreter compare practical and
+theoretical levels separately. A satisfied alternative adds no gap. An
+unresolved alternative cannot make one option individually mandatory.
+Transferable evidence does not establish direct experience.
+
+Each distinct posting contributes its strongest gap per skill. Multiply
+the source weight (applied 3, Priority 2, Review 1) by requirement weight
+(required 3, preferred 2, uncertain 1). Double established gaps. Break
+ties by distinct mentions, then name and stable ID. Job counts include
+satisfied mentions too. These weights prioritize review and do not estimate
+hiring outcomes or the benefit of training.
+
 ## Roadmap and gates
 
 |Stage|Scope|Review gate|

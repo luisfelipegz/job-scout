@@ -1,6 +1,9 @@
 """Local Job Scout web interface."""
 
+import json
+import os
 import sqlite3
+import subprocess
 from collections import Counter
 from collections.abc import Iterable
 from datetime import date
@@ -546,6 +549,43 @@ def count_table(label: str, values: Iterable[str], *, top: int | None = None) ->
     )
 
 
+def recommended_skills() -> None:
+    st.subheader("Recommended Skills", anchor=False)
+    root = web_shadow.ROOT
+    try:
+        result = subprocess.run(
+            [str(web_shadow.PYTHON), "-B", "web_recommendations.py"],
+            cwd=root,
+            env={**os.environ, "PYTHONPATH": str(root / "src")},
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        summary = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        st.warning(
+            "Skill recommendations unavailable. Check the local analysis environment and private data."
+        )
+        return
+    used, missing = summary["used"], summary["missing"]
+    st.caption(
+        f"Analyzed {sum(used.values())} distinct descriptions · "
+        f"{used.get('Applied', 0)} applied · {used.get('Priority', 0)} Priority · {used.get('Review', 0)} Review. "
+        f"Missing or unverifiable descriptions excluded for {missing.get('Applied', 0)} applications "
+        f"and {missing.get('Priority', 0) + missing.get('Review', 0)} active leads."
+    )
+    if summary["rows"]:
+        st.caption(
+            "Each job counts once per skill. Applied, Priority and Review gaps weigh 3, 2 and 1. "
+            "Required, preferred and uncertain requests weigh 3, 2 and 1. Confirmed gaps count double. "
+            "Review means the evidence or requirement is unclear. Alternatives aren’t individually required."
+        )
+        st.table(summary["rows"], hide_index=True, border="horizontal")
+    else:
+        st.caption("No skill recommendations from the available descriptions.")
+
+
 def show_statistics() -> None:
     st.subheader("Applications", anchor=False)
     try:
@@ -598,6 +638,9 @@ def show_statistics() -> None:
     with right:
         if active_leads is not None:
             count_table("Active leads", (location for _, location in active_leads))
+
+    if records is not None and active_leads is not None:
+        recommended_skills()
 
 
 def model_controls(retrain: bool) -> None:

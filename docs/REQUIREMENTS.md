@@ -1,6 +1,8 @@
 # Job Scout requirements
 
-**Status** — Approved design. See the roadmap for implementation progress. The [roadmap](ROADMAP.md) defines delivery order and release checks.
+These are the original design requirements. The [roadmap](ROADMAP.md) records
+historical milestones. See the [Web guide](../README.md) for current behavior.
+Sheets synchronization requirements describe the [retired pilot](SHEETS.md).
 
 ## Purpose and scope
 

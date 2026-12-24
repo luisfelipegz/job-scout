@@ -86,13 +86,35 @@ def test_statistics(tmp_path: Path, empty: bool) -> None:
     st.columns.side_effect = lambda n, **kw: (
         metrics if n == 4 else [MagicMock(), MagicMock()]
     )
+    recommendation = {
+        "Skill": "CUDA",
+        "Jobs": 2,
+        "Required": 1,
+        "Practical": "Basic",
+        "Action": "Improve",
+    }
     with (
         patch.dict(sys.modules, {"streamlit": st}),
+        patch(
+            "subprocess.run",
+            return_value=MagicMock(
+                stdout=json.dumps(
+                    {
+                        "used": {},
+                        "missing": {},
+                        "rows": [] if empty else [recommendation],
+                    }
+                )
+            ),
+        ) as worker,
         patch("application_bank.DATABASE", apps),
         patch("lead_bank.LEADS", leads),
         patch("sqlite3.connect", wraps=sqlite3.connect) as connect,
     ):
         runpy.run_path(str(Path(__file__).parents[1] / "app.py"))
+    worker.assert_called_once()
+    assert worker.call_args.args[0][-1] == "web_recommendations.py"
+    st.subheader.assert_any_call("Recommended Skills", anchor=False)
     assert [c.args[0] for c in connect.call_args_list] == [
         p.as_uri() + "?mode=ro" for p in (apps, leads)
     ]
@@ -104,9 +126,10 @@ def test_statistics(tmp_path: Path, empty: bool) -> None:
     if empty:
         st.table.assert_not_called()
         return
+    st.table.assert_called_with([recommendation], hide_index=True, border="horizontal")
     tables = {
         next(iter(rows[0])): {next(iter(r.values())): r["Count"] for r in rows}
-        for rows in (c.args[0] for c in st.table.call_args_list)
+        for rows in (c.args[0] for c in st.table.call_args_list[:-1])
     }
     assert tables == {
         "Current stage": {"HR Screening": 2, "Rejected": 1},
@@ -115,6 +138,4 @@ def test_statistics(tmp_path: Path, empty: bool) -> None:
         "Applications": {"Remote": 2, "CA": 1},
         "Active leads": {"Remote": 1, "CA": 1, "Not specified": 1},
     }
-    st.caption.assert_called_once_with(
-        "4 other leads outside the active queues and archive."
-    )
+    st.caption.assert_any_call("4 other leads outside the active queues and archive.")
