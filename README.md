@@ -4,8 +4,15 @@ Job Scout lists public openings from Greenhouse, Lever, Ashby and SmartRecruiter
 
 ## Job Scout Web
 
-The first web release is a local landing page. Discovery and application tracking
-remain available through the CLI.
+Select **Applications** in the sidebar to browse your history, newest first.
+Active and rejected applications appear side by side. Other stages appear
+below when present. Expand a card to see the original stage, application date,
+job links, CV used and location.
+
+Applications reads a private SQLite snapshot from
+`private/web/applications.sqlite3`. A fresh checkout includes the Home page
+but requires a local copy of this database to display application history.
+The web interface makes no changes to the snapshot, Legacy or Google Sheets.
 
 For a fresh checkout, run these commands once from the repository root with
 Python 3.12 or newer. Skip this step if the web environment is already installed.

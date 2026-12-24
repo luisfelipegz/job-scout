@@ -1,0 +1,191 @@
+"""Local application history. Only the offline importer opens a writable connection."""
+
+import re
+import sqlite3
+from contextlib import closing
+from datetime import date, timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+DATABASE = Path(__file__).resolve().parent / "private/web/applications.sqlite3"
+COLUMNS = (
+    "Company",
+    "Position",
+    "Location",
+    "Job URL",
+    "Date Applied",
+    "CV Used",
+    "Stage",
+)
+Record = tuple[str, str, str, str, str, str, str]
+CV_LABELS = {
+    "CV-QUANT-01": "Quant",
+    "CV-ML-01": "ML",
+    "CV-RESEARCH-01": "Research",
+    "CV-DS-01": "Data Science",
+    "CV-GENERAL-01": "General",
+}
+COUNTRIES = {"USA", "UK", "Canada", "France", "Germany", "Japan", "Australia"}
+US_STATE_CODES = (
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO "
+    "MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY"
+)
+US_STATES = set(US_STATE_CODES.split())
+SCHEMA = """CREATE TABLE IF NOT EXISTS applications (
+    identity TEXT PRIMARY KEY NOT NULL, company TEXT NOT NULL, position TEXT NOT NULL,
+    location TEXT NOT NULL, job_url TEXT NOT NULL, applied TEXT NOT NULL,
+    cv TEXT NOT NULL, stage TEXT NOT NULL, UNIQUE(company,position,applied,job_url)
+)"""
+
+
+def import_snapshot(source: Path, target: Path) -> int:
+    """Load a private connector export once. Abort on ambiguous or changed rows."""
+    import json
+
+    from job_scout.sheets.plan import digest
+    from job_scout.sheets.workbook import APPS, EPOCH, HEADERS, Tab
+
+    data = json.loads(source.read_text())
+    tabs = {tab.name: tab for tab in map(Tab, data["sheets"])}
+    tab = tabs[APPS]
+    tab.expect(4, HEADERS)
+    expected = tabs["Dashboard"].cell(4, 1)["effectiveValue"]["numberValue"]
+    records: dict[str, Record] = {}
+    for n in range(5, tab.size + 1):
+        row = tab.row(n, 15)
+        if not any(v != "" for i, v in enumerate(row) if i != 13):
+            continue
+        if not isinstance(row[0], int) or not row[1] or not row[2]:
+            raise ValueError(f"Incomplete application at row {n}")
+        row[7] = tab.cell(n, 7).get("hyperlink") or row[7]
+        identity = digest([row[i] for i in (0, 1, 2, 7, 9)])
+        if identity in records:
+            raise ValueError(f"Duplicate identity at row {n}")
+        records[identity] = (
+            row[1],
+            row[2],
+            row[4],
+            row[7],
+            (EPOCH + timedelta(days=row[0])).isoformat(),
+            str(row[9]),
+            row[11],
+        )
+    if not records or len(records) != expected:
+        raise ValueError("Tracker count mismatch")
+    with closing(sqlite3.connect(target)) as db, db:
+        db.execute(SCHEMA)
+        before = dict_rows(db)
+        if any(records.get(k) != v for k, v in before.items()):
+            raise ValueError(
+                "Existing application changed or missing. Review before replacing."
+            )
+        db.executemany(
+            "INSERT INTO applications VALUES (?,?,?,?,?,?,?,?)",
+            ((k, *v) for k, v in records.items() if k not in before),
+        )
+        if dict_rows(db) != records:
+            raise ValueError("Snapshot verification failed")
+        return len(records) - len(before)
+
+
+def dict_rows(db: sqlite3.Connection) -> dict[str, Record]:
+    return {r[0]: r[1:] for r in db.execute("SELECT * FROM applications")}
+
+
+def history(path: Path = DATABASE) -> list[Record]:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute("""SELECT company,position,location,job_url,applied,cv,stage
+        FROM applications ORDER BY applied DESC,company,position,identity""").fetchall()
+
+
+def location_label(value: str) -> str:
+    """Format explicit location components without guessing from a city name."""
+    value = value.strip()
+    if value == "N/A":
+        return ""
+    if value in US_STATES:
+        return f"Unspecified city, {value}, USA"
+    if value in COUNTRIES:
+        return f"Unspecified city, {value}"
+    parts = re.split(r"\s*[/,]\s*", value)
+    if len(parts) == 2 and all(parts):
+        city, region = parts
+        if region in US_STATES:
+            if city == "New York City" and region == "NY":
+                city = "New York"
+            return f"{city}, {region}, USA"
+        if region in COUNTRIES:
+            return f"{city}, {region}"
+    return value
+
+
+def display(row: Record) -> dict[str, str]:
+    """Escape tracker text for Streamlit Markdown and expose only explicit web URLs."""
+    company, position, location, raw, applied, cv, stage = row
+    links = re.findall(r"https?://[^\s<>]+", raw)
+
+    def plain(value: str) -> str:
+        return re.sub(r"([\\`*_{}\[\]()<>#!|~$])", r"\\\1", value)
+
+    def link(i: int, url: str) -> str:
+        label = "Open" if len(links) == 1 else f"Link {i}"
+        return f"[{label}]({quote(url, safe=':/?#@!$&*+,;=%-._~')})"
+
+    return dict(
+        zip(
+            COLUMNS,
+            (
+                plain(company),
+                plain(position),
+                "  \n".join(
+                    plain(location_label(line)) for line in location.splitlines()
+                ),
+                " · ".join(link(i, url) for i, url in enumerate(links, 1)),
+                date.fromisoformat(applied).isoformat(),
+                plain(CV_LABELS.get(cv, cv)),
+                plain(stage),
+            ),
+            strict=True,
+        )
+    )
+
+
+ACTIVE_STAGES = {"Applied", "Online Assessment", "Interview"}
+
+
+def group_applications(
+    records: list[Record],
+) -> tuple[list[Record], list[Record], list[Record]]:
+    """Partition the newest-first history without changing its order."""
+    active: list[Record] = []
+    rejected: list[Record] = []
+    other: list[Record] = []
+    for record in records:
+        stage = record[-1]
+        if stage in ACTIVE_STAGES:
+            active.append(record)
+        elif stage == "Rejected":
+            rejected.append(record)
+        else:
+            other.append(record)
+    return active, rejected, other
+
+
+def entry(row: Record) -> tuple[str, str]:
+    """Group active stages only in the summary, keeping the full stage in details."""
+    fields = display(row)
+    stage = fields["Stage"]
+    if stage in ACTIVE_STAGES:
+        status = ":green-badge[✓ Active]"
+    elif stage == "Rejected":
+        status = ":red-badge[✕ Rejected]"
+    elif stage == "Offer":
+        status = ":blue-badge[★ Offer]"
+    else:
+        status = f":gray-badge[{stage}]" if stage else ""
+    summary = f"**{fields['Position']}**\n*{fields['Company']}*"
+    if status:
+        summary += f" {status}"
+    order = ("Position", "Company", *COLUMNS[2:])
+    details = "  \n".join(f"**{name}:** {fields[name]}" for name in order)
+    return summary, details
