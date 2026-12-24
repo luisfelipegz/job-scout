@@ -2,6 +2,31 @@
 
 Job Scout lists public openings from Greenhouse, Lever, Ashby and SmartRecruiters boards in the terminal. It converts job descriptions to plain text and reports incomplete feeds. Version 0.5.0 adds a manual local daily search, SQLite history and application tracking. Without a profile, jobs stay in provider order.
 
+## Job Scout Web
+
+The first web release is a local landing page. Discovery and application tracking
+remain available through the CLI.
+
+For a fresh checkout, run these commands once from the repository root with
+Python 3.12 or newer. Skip this step if the web environment is already installed.
+
+```sh
+python3 -m venv .venv-web
+.venv-web/bin/python -m pip install streamlit==1.68.0
+```
+
+To launch from Terminal on macOS, use the following commands. Adjust the
+directory if you cloned the project elsewhere.
+
+```sh
+cd ~/Documents/job-scout
+.venv-web/bin/python -m streamlit run app.py --server.port=8501
+```
+
+Keep Terminal open while using [Job Scout Web](http://127.0.0.1:8501/).
+If the browser doesn't open automatically, follow that link. Press **Control+C**
+in Terminal to stop the server. Repeat the launch commands to restart it.
+
 ## Local setup
 
 Use Python 3.12 or newer. From the repository root on macOS or Linux, run
