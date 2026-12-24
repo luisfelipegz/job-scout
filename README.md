@@ -9,10 +9,19 @@ Active and rejected applications appear side by side. Other stages appear
 below when present. Expand a card to see the original stage, application date,
 job links, CV used and location.
 
-Applications reads a private SQLite snapshot from
-`private/web/applications.sqlite3`. A fresh checkout includes the Home page
-but requires a local copy of this database to display application history.
-The web interface makes no changes to the snapshot, Legacy or Google Sheets.
+Use **+ Add Application** to record an application you already submitted.
+Save requires a company, position and submission date. If a similar record
+exists, save again only to confirm a separate submission. Exact duplicates
+are blocked.
+
+To remove a record from the visible lists and counts, expand its card,
+select **Delete**, then confirm **Delete Application**. The original record
+stays in SQLite with a separate archive marker. Recovery is possible through
+the database. There is no restore button.
+
+Applications uses `private/web/applications.sqlite3`. A fresh checkout
+requires a local copy of this private database to use the Applications page.
+Changes stay local and leave Legacy and Google Sheets untouched.
 
 For a fresh checkout, run these commands once from the repository root with
 Python 3.12 or newer. Skip this step if the web environment is already installed.

@@ -250,3 +250,100 @@ def test_application_groups(tmp_path: Path) -> None:
     assert Counter(active + rejected + other) == Counter(records)
     for group in (active, rejected, other):
         assert group == sorted(group, key=lambda r: r[4], reverse=True)
+
+
+@pytest.mark.parametrize(
+    "label,code",
+    [
+        (None, ""),
+        ("Quant", "CV-QUANT-01"),
+        ("ML", "CV-ML-01"),
+        ("Research", "CV-RESEARCH-01"),
+        ("Data Science", "CV-DS-01"),
+        ("General", "CV-GENERAL-01"),
+    ],
+)
+def test_save_and_repeat(tmp_path: Path, label: str | None, code: str) -> None:
+    from datetime import date
+
+    from application_bank import PossibleDuplicate, save_application
+
+    db = tmp_path / "test.sqlite3"
+    source = tmp_path / "snapshot.json"
+    fixture(source, [[45000, "Example", "Research"]])
+    import_snapshot(source, db)
+    before = history(db)
+    args = (
+        db,
+        "New Co",
+        "Engineer",
+        "London / UK",
+        "https://example.org/j",
+        date(2025, 1, 5),
+        label,
+        "Interview",
+    )
+    save_application(*args)
+    assert history(db) == [
+        (
+            "New Co",
+            "Engineer",
+            "London / UK",
+            "https://example.org/j",
+            "2025-01-05",
+            code,
+            "Interview",
+        ),
+        *before,
+    ]
+    with pytest.raises(ValueError, match="already exists"):
+        save_application(*args, confirmed=True)
+    with pytest.raises(PossibleDuplicate):
+        save_application(
+            db, "example", " Research ", "", "", date.today(), None, "Applied"
+        )
+    assert len(history(db)) == 2
+    save_application(
+        db,
+        "example",
+        " Research ",
+        "",
+        "",
+        date.today(),
+        None,
+        "Applied",
+        confirmed=True,
+    )
+    assert len(history(db)) == 3 and history(db)[-1] == before[0]
+
+
+def test_save_rolls_back(tmp_path: Path) -> None:
+    import sqlite3
+    from datetime import date, timedelta
+
+    from application_bank import save_application
+
+    db = tmp_path / "test.sqlite3"
+    source = tmp_path / "snapshot.json"
+    fixture(source, [[45000, "Example", "Research"]])
+    import_snapshot(source, db)
+    before = history(db)
+    with pytest.raises(ValueError, match="future"):
+        save_application(
+            db,
+            "Sample",
+            "Other",
+            "",
+            "",
+            date.today() + timedelta(days=1),
+            None,
+            "Applied",
+        )
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TRIGGER fail AFTER INSERT ON applications BEGIN SELECT RAISE(FAIL,'failure'); END"
+        )
+    conn.close()
+    with pytest.raises(sqlite3.IntegrityError):
+        save_application(db, "Sample", "Other", "", "", date.today(), None, "Applied")
+    assert history(db) == before

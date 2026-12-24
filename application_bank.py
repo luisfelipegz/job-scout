@@ -1,11 +1,12 @@
-"""Local application history. Only the offline importer opens a writable connection."""
+"""Local application history. Read-only browsing and explicit, transactional saves."""
 
 import re
 import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+from uuid import uuid4
 
 DATABASE = Path(__file__).resolve().parent / "private/web/applications.sqlite3"
 COLUMNS = (
@@ -36,6 +37,83 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS applications (
     location TEXT NOT NULL, job_url TEXT NOT NULL, applied TEXT NOT NULL,
     cv TEXT NOT NULL, stage TEXT NOT NULL, UNIQUE(company,position,applied,job_url)
 )"""
+
+
+STAGES = ("Applied", "Online Assessment", "Interview", "Offer", "Rejected", "Withdrawn")
+
+
+class PossibleDuplicate(ValueError):
+    """The user must confirm a distinct repeat application."""
+
+
+def save_application(
+    path: Path,
+    company: str,
+    position: str,
+    location: str,
+    url: str,
+    applied: date | None,
+    cv_label: str | None,
+    stage: str,
+    *,
+    confirmed: bool = False,
+) -> None:
+    """Validate and insert one submitted application without replacing history."""
+    company, position, location, url = (
+        v.strip() for v in (company, position, location, url)
+    )
+    if not company or not position or type(applied) is not date:
+        raise ValueError("Company, Position and Date Applied are required.")
+    if applied > date.today():
+        raise ValueError("Date Applied cannot be in the future.")
+    if url:
+        try:
+            parts = urlsplit(url)
+            valid = (
+                parts.scheme in {"http", "https"} and parts.hostname and parts.port != 0
+            )
+        except ValueError:
+            valid = False
+        if not valid or any(c.isspace() for c in url):
+            raise ValueError(
+                "Enter a valid http:// or https:// job URL or leave it blank."
+            )
+    identifiers = {label: code for code, label in CV_LABELS.items()}
+    if stage not in STAGES or (cv_label and cv_label not in identifiers):
+        raise ValueError("Choose a listed CV and stage or leave CV Used blank.")
+    cv = identifiers[cv_label] if cv_label else ""
+    day = applied.isoformat()
+    record = (company, position, location, url, day, cv, stage)
+
+    def normalize(text: str) -> str:
+        return " ".join(text.casefold().split())
+
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db,
+        db,
+    ):
+        db.execute("BEGIN IMMEDIATE")
+        possible = False
+        for employer, role, links, submitted in db.execute(
+            "SELECT company,position,job_url,applied FROM applications"
+        ):
+            same_role = normalize(company) == normalize(employer) and normalize(
+                position
+            ) == normalize(role)
+            same_link = bool(url and url in links.split())
+            if same_role and submitted == day and (same_link or url == links):
+                raise ValueError(
+                    "This application already exists. Check the date and job URL."
+                )
+            possible |= same_role or same_link
+        if possible and not confirmed:
+            raise PossibleDuplicate(
+                "A similar application exists. Click Save again only if this is a separate submission."
+            )
+        db.execute(
+            "INSERT INTO applications (identity,company,position,location,job_url,applied,cv,stage) VALUES (?,?,?,?,?,?,?,?)",
+            (uuid4().hex, *record),
+        )
 
 
 def import_snapshot(source: Path, target: Path) -> int:
@@ -92,10 +170,43 @@ def dict_rows(db: sqlite3.Connection) -> dict[str, Record]:
     return {r[0]: r[1:] for r in db.execute("SELECT * FROM applications")}
 
 
-def history(path: Path = DATABASE) -> list[Record]:
+def archive_application(path: Path, identity: str) -> bool:
+    """Mark one application as removed, retaining the full original record."""
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db,
+        db,
+    ):
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS archived_applications (
+            identity TEXT PRIMARY KEY NOT NULL REFERENCES applications(identity),
+            archived_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        result = db.execute(
+            """INSERT INTO archived_applications(identity)
+            SELECT identity FROM applications WHERE identity=?
+            ON CONFLICT(identity) DO NOTHING""",
+            (identity,),
+        )
+        return result.rowcount == 1
+
+
+def visible_applications(path: Path = DATABASE) -> dict[str, Record]:
+    """Read visible records in display order, including pre-archive databases."""
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        return db.execute("""SELECT company,position,location,job_url,applied,cv,stage
-        FROM applications ORDER BY applied DESC,company,position,identity""").fetchall()
+        query = "SELECT identity,company,position,location,job_url,applied,cv,stage FROM applications"
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archived_applications'"
+        ).fetchone():
+            query += (
+                " WHERE identity NOT IN (SELECT identity FROM archived_applications)"
+            )
+        query += " ORDER BY applied DESC,company,position,identity"
+        return {r[0]: r[1:] for r in db.execute(query)}
+
+
+def history(path: Path = DATABASE) -> list[Record]:
+    return list(visible_applications(path).values())
 
 
 def location_label(value: str) -> str:
