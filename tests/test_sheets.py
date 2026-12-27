@@ -46,7 +46,7 @@ def row(t: Data, n: int) -> list[Data]:
     while len(rows) < n:
         rows.append({"values": []})
     cells: list[Data] = rows[n - 1]["values"]
-    while len(cells) < 17:
+    while len(cells) < 26:
         cells.append({})
     return cells
 
@@ -585,3 +585,50 @@ def test_feedback_write_recovery(db: sqlite3.Connection) -> None:
     assert [tuple(r) for r in db.execute("SELECT note,reason FROM decisions")] == [
         ("Contractor", "employment_type")
     ]
+
+
+def test_queue_links() -> None:
+    from job_scout.sheets.availability import classify
+
+    j = JobPosting(
+        "greenhouse",
+        "example",
+        "55",
+        "Example",
+        "Research",
+        "https://example.org/jobs/55",
+        "Boston",
+    )
+    for code in (0, 403, 429, 503):
+        assert (
+            classify(j, j.url, STAMP, True, None, 3, code).state
+            == "Temporarily unavailable"
+        )
+    assert classify(j, j.url, STAMP, True, None, 0, 404).state == "Inconclusive"
+    assert classify(j, j.url, STAMP, True, None, 1, 404).state == "Confirmed closed"
+    assert not classify(j, j.url, STAMP, True, j.url, 0, 302, j.url + "1", 200).active
+    assert classify(j, j.url, STAMP, True, j.url, 0, 302, j.url + "/apply", 200).active
+
+
+def test_queue_history(db: sqlite3.Connection) -> None:
+    from job_scout.sheets.availability import Check
+    from job_scout.sheets.rolling import lead_ids, prepare
+    from job_scout.sheets.sync import state_for
+    from job_scout.sheets.workbook import Book
+
+    api = Server()
+    approved(db, api)
+    book = Book(api.data, KEY)
+    checks = {1: Check("Active", "https://example.org/jobs/55", STAMP, "ok")}
+    pool = {1: ["Research", "Confirm scope"]}
+    plan = prepare(db, book, state_for(db, KEY), checks, pool, STAMP)
+    assert plan.state["rolling"]["1"][1] == "Apply today"
+    api.request(plan.requests)
+    book = Book(api.data, KEY)
+    assert not prepare(db, book, plan.state, checks, {}, STAMP).requests
+    row(api.data["sheets"][5], lead_ids(book)[1])[14]["userEnteredValue"] = {
+        "stringValue": "Applied"
+    }
+    change = prepare(db, Book(api.data, KEY), plan.state, checks, pool, STAMP)
+    assert change.state["rolling"]["1"][1] == "Archived"
+    assert not change.added

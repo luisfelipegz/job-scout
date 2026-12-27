@@ -137,12 +137,20 @@ def build(
     state: Data,
     stamp: str,
     action: Action | None = None,
+    *,
+    shortlist: set[int] | None = None,
 ) -> Plan:
     now = datetime.fromisoformat(stamp)
     plan = Plan(
         {"leads": {}, "links": {}, "events": dict(state.get("events", {}))}, book.total
     )
     target = book.tabs.get(LEADS)
+    if state.get("rolling"):
+        plan.state["rolling"] = state["rolling"]
+        if shortlist is None:
+            shortlist = set()  # Never admit the full portfolio into a curated workbook.
+    if target and target.val(1, 17) == "Daily rank" and shortlist is None:
+        raise ValueError("Reconcile the rolling queue before syncing.")
     notes: dict[str, str] = {}
     manual_status = dict(state.get("manual_status", {}))
     plan.state.update(notes=notes, manual_status=manual_status)
@@ -216,7 +224,9 @@ def build(
         {
             k: "cached"
             for k, r in jobs.items()
-            if r["queue"] != "audit" and not r["misses"]
+            if r["queue"] != "audit"
+            and not r["misses"]
+            and (shortlist is None or k in shortlist)
         },
         policy,
         now,
@@ -431,6 +441,10 @@ def build(
             job.url,
             status,
         ]
+        if previous and shortlist is not None:
+            # Preserve original scores and previously verified redirects.
+            values[6:9] = remote[6:9]
+            values[13] = remote[13]
         if not previous:
             last = dest
             plan.requests.append(write(sheet, dest, 0, [*values, stamp]))
