@@ -1,6 +1,7 @@
 """Local eFinancialCareers digest parsing. Never dereference an email link."""
 
 import re
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from gmail_alerts import (
@@ -15,13 +16,24 @@ from gmail_alerts import (
 )
 
 PROVIDER = "efinancialcareers"
-VERSION = 1
+VERSION = 2
+SEPARATOR = re.compile(r"\s+(?:at|[|•·])\s+", re.IGNORECASE)
+CORPORATE = re.compile(
+    r"\b(?:inc|llc|ltd|limited|corp|corporation|gmbh|llp|plc)\.?$", re.IGNORECASE
+)
+MODE = re.compile(r"(?:hybrid|remote|on[- ]?site)", re.IGNORECASE)
 APPLY = re.compile(r"(?i)^\s*apply\s+now\s*[:：]?\s*")
 TERMS = re.compile(
     r"(?i)\b(?:full[- ]?time|part[- ]?time|permanent|contract(?:or)?|temporary|internship|freelance|fixed[- ]term)\b"
 )
 PAY = re.compile(
-    r"(?i)^(?:salary|pay|compensation|competitive|negotiable|market rate|not disclosed|undisclosed|[$£€]|(?:USD|EUR|GBP)\b|[\d,.]+[kK]?\s*(?:-|–|per|USD|EUR|GBP))"
+    r"(?ix)^(?:"
+    r"(?:total\s+comp(?:ensation)?|base(?:\s+(?:pay|salary))?|salary|pay|compensation)"
+    r"\s*(?:[-:–—]|[$£€]|\d|USD\b|EUR\b|GBP\b|of\b|range\b|package\b)"
+    r"|(?:very\s+)?(?:competitive|negotiable|market\s+rate|not\s+disclosed|undisclosed)\b"
+    r"|(?:attractive|excellent|generous|highly\s+competitive)\s+(?:package|salary|compensation|pay)\b"
+    r"|[$£€]|(?:USD|EUR|GBP)\s*\d|\d{1,3}(?:,\d{3})+\b"
+    r"|[\d,.]+k?\s*(?:[-–—]|to\b|per\b|USD|EUR|GBP))"
 )
 HEADER = re.compile(
     r"(?i)^(?:hi\b|hello\b|dear\b|view (?:online|in browser)|(?:\d+ )?latest jobs|your best job now|recommended job|unsubscribe|privacy|job alerts?\b)"
@@ -60,6 +72,28 @@ def location_like(value: str) -> bool:
     )
 
 
+def title_suffix(text: str, url: str) -> bool:
+    """Corroborate a complete visible phrase, never synthesize a title from a URL."""
+    words = re.findall(r"[^\W_]+", text.casefold())
+    path = urlsplit(url).path.partition(".id")[0]
+    tokens = re.findall(r"[^\W_]+", path.casefold())
+    return bool(words and tokens[-len(words) :] == words)
+
+
+def needs_recovery(card: Alert) -> bool:
+    """Only incomplete primary evidence or signs of a displaced title."""
+    return bool(
+        not valid_title(card.title)
+        or not card.employer
+        or not card.location
+        or CORPORATE.search(card.location)
+        or (
+            SEPARATOR.search(card.employer)
+            and title_suffix(f"{card.title} {card.employer}", card.url)
+        )
+    )
+
+
 def metadata(
     lines: list[str], url: str, key: str, date: str, html_lines: set[str]
 ) -> Alert:
@@ -83,12 +117,15 @@ def metadata(
         return bool(words and words <= slug)
 
     def put(field: str, value: str) -> None:
+        if field == "location" and CORPORATE.search(value):
+            return
         if value.casefold() not in PLACEHOLDER:
             _assign(card, field, value)
 
+    modes: list[str] = []
     candidates = []
     for block in blocks:
-        details = []
+        details: list[str] = []
         for line in block:
             label = LABEL.match(line)
             if label:
@@ -102,6 +139,11 @@ def metadata(
                     }.get(field, field),
                     label[2],
                 )
+            elif MODE.fullmatch(line):
+                if len(details) == 2 and not location_like(details[1]):
+                    details.append(line)
+                else:
+                    modes.append(line)
             elif PAY.search(line):
                 put("salary", line)
             elif (
@@ -119,8 +161,31 @@ def metadata(
                 details.append(line)
         if details:
             candidates.append(details)
+    # The shared location field can retain a separate workplace qualifier.
+    # Apply it after parsing so conditions never compete for the identity slot.
+    align(card, candidates, url, html_lines, supported, put)
+    for mode in modes:
+        put("location", mode)
+    return card
+
+
+def align(
+    card: Alert,
+    candidates: list[list[str]],
+    url: str,
+    html_lines: set[str],
+    supported: Callable[[str], bool],
+    put: Callable[[str, str], None],
+) -> None:
     if not candidates:
-        return card
+        return
+    structured = [
+        block
+        for block in candidates
+        if valid_title(block[0])
+        and (len(block) >= 3 or (len(block) == 2 and SEPARATOR.search(block[0])))
+    ]
+    candidates = structured or candidates
     # Only select visible text. Slug agreement can disambiguate a digest intro.
     parts = next(
         (
@@ -132,39 +197,71 @@ def metadata(
     )
     first, *rest = parts
     if card.title:
-        return card
+        return
     if (
         location_like(first)
         and len(parts) == 1
-        and not re.search(r"(?i)\s+(?:at|[|•·])\s+", first)
+        and not SEPARATOR.search(first)
+        and not CORPORATE.search(first)
     ):
         put("location", first)
-        return card
-    pair = re.split(r"(?i)\s+(?:at|[|•·])\s+", first, maxsplit=1)
+        return
+    # Separate employer and location rows outrank punctuation inside a title.
+    # A trailing workplace mode alone is not a separate geographic row.
+    pair = SEPARATOR.split(first, maxsplit=1)
+    first_is_place = bool(
+        rest and location_like(rest[0]) and not CORPORATE.search(rest[0])
+    )
+    separate = len(rest) >= 2 and not (
+        first_is_place
+        and (MODE.fullmatch(rest[1]) or (len(pair) == 2 and location_like(rest[1])))
+    )
+    if (
+        separate
+        or (rest and CORPORATE.search(rest[0]))
+        or card.employer
+        or title_suffix(first, url)
+    ):
+        pair = [first]
+    elif len(pair) == 2:
+        # An internal separator can precede a real employer delimiter.
+        for boundary in SEPARATOR.finditer(first):
+            if title_suffix(first[: boundary.start()], url):
+                pair = [first[: boundary.start()], first[boundary.end() :]]
     if not valid_title(pair[0]) or (
         len(parts) == 1 and len(pair) == 1 and not supported(first)
     ):
-        return card
+        return
     if (
         len(pair) == 1
         and len(rest) == 1
         and location_like(rest[0])
-        and re.search(r"(?i)\b(?:inc|llc|ltd|corp|gmbh)\.?$", first)
+        and CORPORATE.search(first)
         and not supported(first)
     ):
         put("employer", first)
         put("location", rest[0])
-        return card
+        return
     put("title", pair[0])
     if len(pair) == 2:
         put("employer", pair[1])
-        if rest:
+        for place in rest:
+            if not MODE.fullmatch(place) or not card.location:
+                put("location", place)
+    elif separate:
+        if first_is_place and location_like(rest[1]) and not MODE.fullmatch(rest[1]):
             put("location", rest[0])
-    elif len(rest) >= 2:
-        put("employer", rest[0])
+        else:
+            put("employer", rest[0])
         put("location", rest[1])
+        for extra in rest[2:]:
+            if location_like(extra) and not MODE.fullmatch(extra):
+                put("location", extra)
     elif rest:
         value = rest[0]
+        if CORPORATE.search(value):
+            put("employer", value)
+            return
         combined = re.split(r"\s+(?:[|·•–—-]|in)\s+", value, maxsplit=1)
         # Only accept an HTML split when both fragments exactly reconstruct
         # this card's text. No association by link order or tracking tokens.
@@ -192,9 +289,7 @@ def metadata(
             put("location", combined[1].strip())
         elif location_like(value):
             put("location", value)
-        elif re.search(r"(?i)\b(?:inc|llc|ltd|corp|gmbh)\.?$", value):
-            put("employer", value)
-    return card
+    return
 
 
 def extract_cards(parts: list[tuple[bool, str]], key: str, date: str) -> list[Alert]:

@@ -286,18 +286,31 @@ Completeness measures field presence. Check conflict counts separately.
 
 #### eFinancialCareers recovery
 
-Provider parser revision 1 uses direct plain-text `Apply now` links to close
+Provider parser revision 2 uses direct plain-text `Apply now` links to close
 individual cards across blank lines. It supports single recommendations and
 both digest layouts. Visible text supplies the fields. Numeric posting IDs
 group repeated observations, and matching direct HTML evidence can supplement
 a card. Tracking links are never followed. Unknown fields stay empty and
 contradictions are held for inspection.
 
-On the next connected discovery, previously titleless eFinancialCareers
-messages with recognized listing IDs are tried before the search backlog
-within the shared 20-message limit. Normal metadata, authentication, age
-and size checks still apply. A provider-specific `gmail_messages.ef_version`
-marker is added on demand. The shared parser remains v4. Superseded evidence
+Separate employer and location rows take precedence over punctuation inside
+a title. Listing URL tokens can corroborate visible wording but never supply
+missing fields. Conflicting locations remain disputed. Compensation and
+employment conditions are parsed separately from the job identity. A standalone
+workplace mode such as Remote can qualify the location without replacing it.
+
+On user-initiated discovery, revision 2 retries older references with a
+recognized listing ID and missing or displaced primary fields. Missing pay
+or employment type alone does not trigger recovery. The worker reads the
+containing digest within the shared 20-message limit and restricts provider
+recovery to affected listing IDs. Complete sibling observations stay intact.
+Normal metadata, authentication, age and size checks still apply.
+A provider-specific `gmail_messages.ef_version`
+marker is added on demand. Missing, conflicted or still displaced targeted
+observations keep their previous evidence and version. After two unsuccessful
+parses of a message, the private `gmail_messages.ef_v2_failures` counter
+pauses automatic revision 2 recovery for review. A later parser revision
+can still target the unresolved observations. The shared parser remains v4. Superseded evidence
 stays in private history. No recovery is run by these offline commands.
 
 ```sh

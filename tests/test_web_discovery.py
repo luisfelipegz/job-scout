@@ -2219,3 +2219,50 @@ def test_glassdoor_protections(files):
                 == archived
             )
             assert db.execute("select count(*) from gmail_postings").fetchone() == (4,)
+
+
+def test_efinancial_aligned_protected_roles(files):
+    from gmail_discovery import Batch
+    from gmail_efinancial import metadata
+    from lead_recovery import partial_lead
+
+    _, apps, path = files
+    title = "Research Scientist | Optimization"
+    cards = [
+        metadata(
+            [title, company, "Chicago, IL"],
+            f"https://www.efinancialcareers.com/jobs-Research_Scientist_Optimization.id{100 + i}",
+            "digest",
+            "date",
+            set(),
+        )
+        for i, company in enumerate(("Submitted Ltd", "Archived Ltd"))
+    ]
+    with closing(sqlite3.connect(apps)) as db, db:
+        db.execute(
+            "UPDATE applications SET company=?,position=?", ("Submitted Ltd", title)
+        )
+    before = apps.read_bytes()
+    archived = partial_lead(
+        replace(cards[1], url="https://example.org/prior"), -20, "Review"
+    )
+    archived.update({"Archive reason": "Not interested", "Notes": "retain"})
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO leads VALUES(-20,?,NULL)", (json.dumps(archived),))
+    with patch("gmail_discovery.optional", return_value=Batch({"digest": cards}, 1)):
+        result = scan(files)
+    assert (
+        result["gmail_priority"]
+        == result["gmail_review"]
+        == result["gmail_preliminary"]
+        == 0
+    )
+    assert apps.read_bytes() == before
+    with closing(worker.readonly(path)) as db:
+        assert [
+            json.loads(raw)
+            for (raw,) in db.execute("SELECT fields FROM leads WHERE job_id<0")
+        ] == [archived]
+        assert db.execute(
+            "SELECT count(*) FROM gmail_postings WHERE outcome='application duplicate'"
+        ).fetchone() == (2,)

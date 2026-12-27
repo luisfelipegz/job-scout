@@ -65,6 +65,7 @@ class Batch:
     glassdoor_attempts: set[str] = field(default_factory=set)
     indeed_attempts: set[str] = field(default_factory=set)
     ef_attempts: set[str] = field(default_factory=set)
+    ef_incomplete: set[str] = field(default_factory=set)
 
     def card_key(self, card: Alert) -> str:
         key = reference(card.url)
@@ -72,12 +73,19 @@ class Batch:
             return self.ef_keys.setdefault(number, key)
         return key
 
+    def _fresh(self, card: Alert) -> bool:
+        # A targeted eFinancialCareers retry can retain an old observation
+        # from the same digest as complementary evidence for another message.
+        if card.platform == ef.PROVIDER:
+            return card in self.messages.get(card.message, [])
+        return card.message in self.messages
+
     def record_coverage(self, db: sqlite3.Connection) -> None:
         stats = self.coverage
         attributed_errors = sum(c.get("errors", 0) for c in stats.counts.values())
         stats.add("unknown", "errors", max(0, self.errors - attributed_errors))
         for key, cards in self.links.items():
-            fresh = [c for c in cards if c.message in self.messages]
+            fresh = [c for c in cards if self._fresh(c)]
             provider = (fresh or cards)[0].platform
             if provider == gd.PROVIDER:
                 stats.add(
@@ -161,7 +169,7 @@ class Batch:
             evidence = json.loads(existing[0]) if existing else {}
             for c in cards:
                 # Never fill absent fields from a superseded, shifted extraction.
-                if c.message in self.messages:
+                if self._fresh(c):
                     old = evidence.get(c.message, {})
                     record = asdict(c) | {"parser": PARSER}
                     previous = old.get("history", [])
@@ -204,6 +212,19 @@ class Batch:
             "INSERT INTO gmail_messages(message_id,parser) VALUES (?,?) ON CONFLICT(message_id) DO UPDATE SET parser=excluded.parser WHERE parser<excluded.parser",
             [(m, PARSER) for m in self.messages],
         )
+
+        if self.ef_incomplete:
+            if not any(
+                r[1] == "ef_v2_failures"
+                for r in db.execute("PRAGMA table_info(gmail_messages)")
+            ):
+                db.execute(
+                    "ALTER TABLE gmail_messages ADD COLUMN ef_v2_failures INTEGER NOT NULL DEFAULT 0"
+                )
+            db.executemany(
+                "UPDATE gmail_messages SET ef_v2_failures=ef_v2_failures+1 WHERE message_id=? AND ef_v2_failures<2",
+                [(m,) for m in self.ef_incomplete],
+            )
 
         if self.ef_attempts:
             if not any(
@@ -291,7 +312,7 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
             else set()
         )
         ef_keys: dict[str, str] = {}
-        ef_retry: set[str] = set()
+        ef_targets: dict[str, set[str]] = {}
         ef_done = (
             {
                 r[0]
@@ -306,6 +327,18 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
             )
             else set()
         )
+        # Pause after one retry. Keep the prior version and original evidence
+        # available for a future parser revision or explicit diagnostic review.
+        if ef.VERSION == 2 and any(
+            r[1] == "ef_v2_failures"
+            for r in db.execute("PRAGMA table_info(gmail_messages)")
+        ):
+            ef_done.update(
+                r[0]
+                for r in db.execute(
+                    "SELECT message_id FROM gmail_messages WHERE ef_v2_failures>=2"
+                )
+            )
         indeed_retry: set[str] = set()
         indeed_done = (
             {
@@ -385,9 +418,9 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
                             card.message in seen
                             and card.message not in ef_done
                             and card.ef_version < ef.VERSION
-                            and not valid_title(card.title)
+                            and ef.needs_recovery(card)
                         ):
-                            ef_retry.add(card.message)
+                            ef_targets.setdefault(card.message, set()).add(number)
                     if (
                         card.platform == indeed.PROVIDER
                         and card.url.startswith(indeed.PREFIX)
@@ -419,6 +452,7 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
             or (key not in parsed and observation[1] in {"unsupported", "no_urls"})
         ):
             seen.discard(key)
+    ef_retry = set(ef_targets)
     retry.update(ef_retry | indeed_retry | glassdoor_retry)
     messages, examined, errors = scan(
         home,
@@ -432,6 +466,22 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
         coverage=coverage,
         prior=observations,
     )
+    # A digest retry may include already complete siblings. Keep their
+    # original observations and decisions, including other occurrences of
+    # the same vacancy. A shared-parser retry still processes the whole mail.
+    targeted = ef_retry & messages.keys() & parsed
+    incomplete: set[str] = set()
+    for m in targeted:
+        messages[m] = [
+            c
+            for c in messages[m]
+            if c.platform == ef.PROVIDER
+            and ef.identifier(c.url) in ef_targets[m]
+            and not c.conflict
+            and not ef.needs_recovery(c)
+        ]
+        if {ef.identifier(c.url) for c in messages[m]} != ef_targets[m]:
+            incomplete.add(m)
     # A transient read failure has no durable parser result. Keep the
     # previous no_urls marker for retries while retaining run error counts.
     for m in glassdoor_retry - messages.keys():
@@ -467,9 +517,22 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
         },
         indeed_attempts=(indeed_retry & messages.keys())
         | {m for m, group in messages.items() if any(c.indeed_version for c in group)},
-        ef_attempts=(ef_retry & messages.keys())
-        | {m for m, group in messages.items() if any(c.ef_version for c in group)},
-        recovered=[c for c in saved if c.message not in messages],
+        ef_incomplete=incomplete,
+        ef_attempts=(
+            (ef_retry & messages.keys())
+            | {m for m, group in messages.items() if any(c.ef_version for c in group)}
+        )
+        - incomplete,
+        recovered=[
+            c
+            for c in saved
+            if c.message not in messages
+            or (
+                c.message in targeted
+                and c.platform == ef.PROVIDER
+                and ef.identifier(c.url) not in ef_targets[c.message]
+            )
+        ],
     )
     for k in fresh & disputed.keys():
         observed = combine(batch.links[k])
@@ -553,6 +616,7 @@ def optional(
             ef_keys=data.get("ef_keys", {}),
             glassdoor_attempts=set(data.get("glassdoor_attempts", [])),
             indeed_attempts=set(data.get("indeed_attempts", [])),
+            ef_incomplete=set(data.get("ef_incomplete", [])),
             ef_attempts=set(data.get("ef_attempts", [])),
             complete_boards={(s, b) for s, b in data.get("complete_boards", [])},
         )
@@ -585,6 +649,7 @@ if __name__ == "__main__":
                     "ef_keys": result.ef_keys,
                     "glassdoor_attempts": sorted(result.glassdoor_attempts),
                     "indeed_attempts": sorted(result.indeed_attempts),
+                    "ef_incomplete": sorted(result.ef_incomplete),
                     "ef_attempts": sorted(result.ef_attempts),
                     "examined": result.examined,
                     "errors": result.errors,
