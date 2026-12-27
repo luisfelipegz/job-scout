@@ -181,6 +181,28 @@ An exact match with a scorable employer description upgrades the active card in
 place, preserving feedback and manual decisions. The summary separates newly
 added email leads from overlapping, enriched, preliminary and unusable results.
 
+### Offline employer matching
+
+Inspect active Limited Information leads from the repository root. Keep the
+output private.
+
+```sh
+PYTHONPATH=src .venv/bin/python -B employer_diagnostics.py --summary
+PYTHONPATH=src .venv/bin/python -B employer_diagnostics.py --detailed
+```
+
+This local diagnostic compares Web records with registered Legacy postings,
+historical observations and optional graduate-directory references. Detailed
+output includes candidate IDs, corroboration, conflicts, missing evidence and
+last observation dates. A last observation does not establish current availability.
+
+Confirmation requires a registered employer and independent posting evidence
+(an official posting URL, board-scoped ATS ID or verified requisition).
+A unique title and compatible location can support a strong candidate.
+Multiple possible vacancies stay ambiguous. Archive and application flags
+are independent of identity confidence. Neither command fetches postings,
+attaches descriptions, scores jobs or changes the queue.
+
 ## Skills
 
 Search for a skill and select its card to edit practical (P) and theoretical (T)
