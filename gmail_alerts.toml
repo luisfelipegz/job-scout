@@ -1,10 +1,10 @@
-# Exact From addresses and explicitly permitted subject fragments only.
+# Exact From addresses and shared alert phrases. Additional templates are provider-specific.
 days = 14
 subjects = ["job alert", "job recommendations", "jobs for you", "recommended jobs", "jobs that match", "new jobs", "jobs matching", "job matches", "jobs you may be interested in"]
 
 [senders]
 linkedin = ["jobalerts-noreply@linkedin.com", "jobs-noreply@linkedin.com"]
-indeed = ["alert@indeed.com", "jobalerts@indeed.com"]
-glassdoor = ["jobs@glassdoor.com", "jobagent@glassdoor.com"]
-handshake = ["notifications@joinhandshake.com", "jobs@joinhandshake.com"]
-efinancialcareers = ["jobalerts@efinancialcareers.com", "jobs@efinancialcareers.com"]
+indeed = ["alert@indeed.com", "jobalerts@indeed.com", "donotreply@jobalert.indeed.com"]
+glassdoor = ["jobs@glassdoor.com", "jobagent@glassdoor.com", "noreply@glassdoor.com"]
+handshake = ["notifications@joinhandshake.com", "jobs@joinhandshake.com", "handshake@g.joinhandshake.com", "handshake@notifications.joinhandshake.com"]
+efinancialcareers = ["jobalerts@efinancialcareers.com", "jobs@efinancialcareers.com", "emails@efinancialcareers.com"]

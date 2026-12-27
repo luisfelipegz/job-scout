@@ -11,7 +11,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import gmail_auth
+import gmail_efinancial as ef
+import gmail_indeed as indeed
 from gmail_alerts import PARSER, Alert, combine, scan, valid_title
+from gmail_coverage import Coverage
 from job_scout import daily, storage
 from job_scout.config import Company
 from job_scout.expansion.intake import resolve
@@ -52,13 +55,61 @@ class Batch:
 
     complete_boards: set[tuple[str, str]] = field(default_factory=set)
 
+    coverage: Coverage = field(default_factory=Coverage)
+    screened: set[str] = field(default_factory=set)
+    added: dict[str, str] = field(default_factory=dict)
+    full_recommendations: set[str] = field(default_factory=set)
+
+    ef_keys: dict[str, str] = field(default_factory=dict)
+    indeed_attempts: set[str] = field(default_factory=set)
+    ef_attempts: set[str] = field(default_factory=set)
+
+    def card_key(self, card: Alert) -> str:
+        key = reference(card.url)
+        if card.platform == ef.PROVIDER and (number := ef.identifier(card.url)):
+            return self.ef_keys.setdefault(number, key)
+        return key
+
+    def record_coverage(self, db: sqlite3.Connection) -> None:
+        stats = self.coverage
+        attributed_errors = sum(c.get("errors", 0) for c in stats.counts.values())
+        stats.add("unknown", "errors", max(0, self.errors - attributed_errors))
+        for key, cards in self.links.items():
+            fresh = [c for c in cards if c.message in self.messages]
+            provider = (fresh or cards)[0].platform
+            # Count one outcome per shared reference; repeated occurrences
+            # are attributed to the actual originating email.
+            for c in fresh[1:]:
+                stats.add(c.platform, "duplicates")
+            outcome = self.outcomes.get(key, "")
+            if not fresh:
+                stats.add(provider, "recovered_refs")
+            elif key in self.overlaps or outcome in {"known", "application duplicate"}:
+                stats.add(provider, "duplicates")
+            for metric, flag in (
+                ("conflicts", key in self.conflicts),
+                ("application_duplicates", outcome == "application duplicate"),
+                ("preliminary_evaluations", key in self.screened),
+                ("full_evaluations", key in self.enriched),
+                (
+                    "preliminary",
+                    outcome.startswith("preliminary ") and key in self.screened,
+                ),
+                ("full", key in self.full_recommendations),
+            ):
+                if flag:
+                    stats.add(provider, metric)
+            if key in self.added:
+                stats.add(provider, self.added[key])
+        stats.save(db, PARSER)
+
     def __post_init__(self) -> None:
         for cards in self.messages.values():
             for card in cards:
-                self.links.setdefault(reference(card.url), []).append(card)
+                self.links.setdefault(self.card_key(card), []).append(card)
 
         for card in self.recovered:
-            self.links.setdefault(reference(card.url), []).append(card)
+            self.links.setdefault(self.card_key(card), []).append(card)
 
         for k, cards in self.links.items():
             if k in self.conflicts or combine(cards).conflict:
@@ -106,7 +157,11 @@ class Batch:
                     old = evidence.get(c.message, {})
                     record = asdict(c) | {"parser": PARSER}
                     previous = old.get("history", [])
-                    if old and old.get("parser", 0) < PARSER:
+                    if old and (
+                        old.get("parser", 0) < PARSER
+                        or old.get("ef_version", 0) < c.ef_version
+                        or old.get("indeed_version", 0) < c.indeed_version
+                    ):
                         previous = [
                             *previous,
                             {
@@ -141,9 +196,35 @@ class Batch:
             [(m, PARSER) for m in self.messages],
         )
 
+        if self.ef_attempts:
+            if not any(
+                r[1] == "ef_version"
+                for r in db.execute("PRAGMA table_info(gmail_messages)")
+            ):
+                db.execute(
+                    "ALTER TABLE gmail_messages ADD COLUMN ef_version INTEGER NOT NULL DEFAULT 0"
+                )
+            db.executemany(
+                "UPDATE gmail_messages SET ef_version=? WHERE message_id=? AND ef_version<?",
+                [(ef.VERSION, m, ef.VERSION) for m in self.ef_attempts],
+            )
+
+        if self.indeed_attempts:
+            if not any(
+                r[1] == "indeed_version"
+                for r in db.execute("PRAGMA table_info(gmail_messages)")
+            ):
+                db.execute(
+                    "ALTER TABLE gmail_messages ADD COLUMN indeed_version INTEGER NOT NULL DEFAULT 0"
+                )
+            db.executemany(
+                "UPDATE gmail_messages SET indeed_version=? WHERE message_id=? AND indeed_version<?",
+                [(indeed.VERSION, m, indeed.VERSION) for m in self.indeed_attempts],
+            )
+
     def summary(self) -> dict[str, int | list[str]]:
         count = sum(map(len, self.messages.values()))
-        fresh = {reference(c.url) for cards in self.messages.values() for c in cards}
+        fresh = {self.card_key(c) for cards in self.messages.values() for c in cards}
         duplicates = self.overlaps | {
             k
             for k, v in self.outcomes.items()
@@ -166,6 +247,7 @@ class Batch:
 
 def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
     with closing(sqlite3.connect(leads.as_uri() + "?mode=ro", uri=True)) as db:
+        coverage, observations = Coverage.load(db)
         seen = (
             {r[0] for r in db.execute("SELECT message_id FROM gmail_messages")}
             if db.execute(
@@ -182,6 +264,37 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
             }
             if any(
                 r[1] == "parser"
+                for r in db.execute("PRAGMA table_info(gmail_messages)")
+            )
+            else set()
+        )
+        ef_keys: dict[str, str] = {}
+        ef_retry: set[str] = set()
+        ef_done = (
+            {
+                r[0]
+                for r in db.execute(
+                    "SELECT message_id FROM gmail_messages WHERE ef_version>=?",
+                    (ef.VERSION,),
+                )
+            }
+            if any(
+                r[1] == "ef_version"
+                for r in db.execute("PRAGMA table_info(gmail_messages)")
+            )
+            else set()
+        )
+        indeed_retry: set[str] = set()
+        indeed_done = (
+            {
+                r[0]
+                for r in db.execute(
+                    "SELECT message_id FROM gmail_messages WHERE indeed_version>=?",
+                    (indeed.VERSION,),
+                )
+            }
+            if any(
+                r[1] == "indeed_version"
                 for r in db.execute("PRAGMA table_info(gmail_messages)")
             )
             else set()
@@ -222,6 +335,29 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
                         if c.message in seen and c.message not in parsed
                     )
                 for card in cards:
+                    if card.platform == ef.PROVIDER and (
+                        number := ef.identifier(card.url)
+                    ):
+                        ef_keys.setdefault(number, k)
+                        if (
+                            card.message in seen
+                            and card.message not in ef_done
+                            and card.ef_version < ef.VERSION
+                            and not valid_title(card.title)
+                        ):
+                            ef_retry.add(card.message)
+                    if (
+                        card.platform == indeed.PROVIDER
+                        and card.url.startswith(indeed.PREFIX)
+                        and card.message in seen
+                        and card.message not in indeed_done
+                        and card.indeed_version < indeed.VERSION
+                        and (not card.employer or not card.location)
+                    ):
+                        indeed_retry.add(card.message)
+                    observations.setdefault(
+                        coverage.fingerprint(card.message), [card.platform, "historic"]
+                    )
                     if card.parser >= PARSER:
                         prior.setdefault(k, []).append(card)
                     if (
@@ -230,13 +366,37 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
                         and resolve(card.url)
                     ):
                         saved.append(card)
-    messages, examined, errors = (
-        scan(home, seen - retry, retry=tuple(sorted(retry)))
-        if retry
-        else scan(home, seen)
+    # Empty observations are skipped at the current version but can be
+    # reconsidered inside the normal search window on a future parser upgrade.
+    # A rejected v4 retry can have a registry entry even though its body
+    # was never read. Only revisit it if returned by the bounded sender query.
+    for key in seen.copy():
+        observation = observations.get(coverage.fingerprint(key))
+        if observation and (
+            observation[1] in {"sender", "subject"}
+            or (key not in parsed and observation[1] in {"unsupported", "no_urls"})
+        ):
+            seen.discard(key)
+    retry.update(ef_retry | indeed_retry)
+    messages, examined, errors = scan(
+        home,
+        seen - retry,
+        retry=tuple(
+            sorted(indeed_retry)
+            + sorted(ef_retry - indeed_retry)
+            + sorted(retry - ef_retry - indeed_retry)
+        ),
+        coverage=coverage,
+        prior=observations,
     )
     # Check earlier clean observations too, including across bounded retry runs.
-    fresh = {reference(card.url) for group in messages.values() for card in group}
+    fresh = set()
+    for group in messages.values():
+        for card in group:
+            ref = reference(card.url)
+            if card.platform == ef.PROVIDER and (number := ef.identifier(card.url)):
+                ref = ef_keys.setdefault(number, ref)
+            fresh.add(ref)
     saved = [
         c for c in saved if c.message not in retry and reference(c.url) not in fresh
     ]
@@ -246,6 +406,12 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
         messages,
         examined,
         errors,
+        coverage=coverage,
+        ef_keys=ef_keys,
+        indeed_attempts=(indeed_retry & messages.keys())
+        | {m for m, group in messages.items() if any(c.indeed_version for c in group)},
+        ef_attempts=(ef_retry & messages.keys())
+        | {m for m, group in messages.items() if any(c.ef_version for c in group)},
         recovered=[c for c in saved if c.message not in messages],
     )
     for k in fresh & disputed.keys():
@@ -315,18 +481,33 @@ def optional(
                 if data["issue"] == "revoked"
                 else "Gmail unavailable. Check connection.",
                 errors=1,
+                coverage=Coverage(status="worker unavailable"),
             )
         return Batch(
             {k: [Alert(**v) for v in cards] for k, cards in data["messages"].items()},
             data["examined"],
             data["errors"],
             [storage.restore(json.dumps(j)) for j in data["extra"]],
+            coverage=Coverage(**data["coverage"])
+            if "coverage" in data
+            else Coverage(status="unavailable"),
             recovered=[Alert(**r) for r in data.get("recovered", [])],
             conflicts=set(data.get("conflicts", [])),
+            ef_keys=data.get("ef_keys", {}),
+            indeed_attempts=set(data.get("indeed_attempts", [])),
+            ef_attempts=set(data.get("ef_attempts", [])),
             complete_boards={(s, b) for s, b in data.get("complete_boards", [])},
         )
-    except Exception:  # noqa: BLE001 - optional source must fail closed without logging content
-        return Batch(issue="Gmail unavailable or timed out.", errors=1)
+    except Exception as exc:  # noqa: BLE001 - optional source must fail closed without logging content
+        return Batch(
+            issue="Gmail unavailable or timed out.",
+            errors=1,
+            coverage=Coverage(
+                status="worker time limit"
+                if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
+                else "worker unavailable"
+            ),
+        )
 
 
 if __name__ == "__main__":
@@ -342,6 +523,10 @@ if __name__ == "__main__":
                     },
                     "recovered": [asdict(c) for c in result.recovered],
                     "conflicts": sorted(result.conflicts),
+                    "coverage": asdict(result.coverage),
+                    "ef_keys": result.ef_keys,
+                    "indeed_attempts": sorted(result.indeed_attempts),
+                    "ef_attempts": sorted(result.ef_attempts),
                     "examined": result.examined,
                     "errors": result.errors,
                     "extra": [asdict(j) for j in result.extra],

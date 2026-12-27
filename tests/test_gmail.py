@@ -181,7 +181,7 @@ def test_gmail_get_only(tmp_path: Path) -> None:
             assert (
                 "newer_than:14d" in params["q"]
                 and "from:" in params["q"]
-                and "subject:" in params["q"]
+                and "subject:" not in params["q"]
                 and "unread" not in params["q"]
             )
             return httpx.Response(

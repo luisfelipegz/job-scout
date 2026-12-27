@@ -283,8 +283,17 @@ def _discover(
                 alerts.outcomes[k] = "application duplicate"
         received.extend((job, datetime.now(UTC)) for job in alerts.extra)
         complete.update(alerts.complete_boards)
+    candidates_for_matching = (
+        [recovery.indeed_candidate(r, alerts, history, settings) for r in previous]
+        if alerts
+        else previous
+    )
     plans, blocked = enrichment.plan(
-        previous, [job for job, _ in received], configured, complete, history
+        candidates_for_matching,
+        [job for job, _ in received],
+        configured,
+        complete,
+        history,
     )
     # Mail-only lookups return a filtered feed and cannot prove uniqueness.
     if alerts:
@@ -397,7 +406,7 @@ def _discover(
         before = active_roles()
         restored: set[str] = set()
         inserted: set[str] = set()
-        from_mail: set[str] = set()
+        from_mail: dict[str, str] = {}
         mail = {}
         if alerts:
             for ref, cards in alerts.links.items():
@@ -407,6 +416,8 @@ def _discover(
                 for card in cards:
                     mail[storage.canonical(card.url)] = cards
         recovery.reconcile(db, historical, web, mail)
+        if alerts:
+            recovery.repair(db, alerts, history, settings, indeed_only=True)
         archives = web_archives.Archives(db, tokens, evidence)
         known.update(archives.index)
         for (row, retrieved_at), shadow in zip(
@@ -474,8 +485,10 @@ def _discover(
             lead["Eligibility"] = row.priority.authorization.status.value
             if alerts and ref:
                 alerts.outcomes[ref] = f"lead {identity}"
+                if row.queue in ("priority", "review"):
+                    alerts.full_recommendations.add(ref)
                 if not plan:
-                    from_mail.add(str(identity))
+                    from_mail[str(identity)] = ref
             lead["Neural shadow"] = shadow
             if plan:
                 enrichment.apply(old, lead, plan, row)
@@ -536,6 +549,7 @@ def _discover(
                         else "known"
                     )
                     continue
+                alerts.screened.add(ref)
                 alerts.preliminary += 1
                 group = recovery.preliminary(card, settings)
                 if not group:
@@ -551,7 +565,7 @@ def _discover(
                 known.update(recovery.identities(lead))
                 alerts.outcomes[ref] = f"preliminary {key}"
                 inserted.add(str(key))
-                from_mail.add(str(key))
+                from_mail[str(key)] = ref
             db.execute("SAVEPOINT alerts")
             try:
                 recovery.repair(db, alerts, history, settings)
@@ -567,10 +581,19 @@ def _discover(
                 continue
             additions[bucket] += 1
             if alerts and identifier in from_mail:
+                alerts.added[from_mail[identifier]] = bucket
                 if bucket == "priority":
                     alerts.priority += 1
                 else:
                     alerts.review += 1
+        if alerts:
+            db.execute("SAVEPOINT coverage")
+            try:
+                alerts.record_coverage(db)
+            except sqlite3.Error:
+                db.execute("ROLLBACK TO coverage")
+                errors.append("Gmail coverage unavailable.")
+            db.execute("RELEASE coverage")
         # Rebuild only the derived display order, never the lead records.
         db.execute(
             "CREATE TABLE IF NOT EXISTS web_order(identity TEXT PRIMARY KEY,hybrid REAL NOT NULL)"

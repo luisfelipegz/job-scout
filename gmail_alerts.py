@@ -4,6 +4,7 @@ import base64
 import re
 import time
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.header import decode_header, make_header
@@ -16,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 import gmail_auth
+from gmail_coverage import Coverage
 from job_scout.expansion.alerts import marketplace
 from job_scout.expansion.intake import resolve
 from job_scout.posting_identity import name, role
@@ -49,6 +51,9 @@ class Alert:
     parser: int = 0
     alternatives: dict[str, list[str]] = field(default_factory=dict)
     invalid_reason: str = ""
+    employment_type: str = ""
+    ef_version: int = 0
+    indeed_version: int = 0
 
 
 def domain(host: str, root: str) -> bool:
@@ -205,13 +210,27 @@ def combine(cards: list[Alert]) -> Alert:
     """Keep structured evidence first. Blanks and headings cannot contradict a title."""
     first = cards[0]
     result = Alert(
-        first.message, first.date, first.platform, first.url, parser=first.parser
+        first.message,
+        first.date,
+        first.platform,
+        first.url,
+        parser=first.parser,
+        ef_version=first.ef_version,
+        indeed_version=max(c.indeed_version for c in cards),
     )
     for card in cards:
         result.conflict |= card.conflict
         if card.invalid_reason and not result.title:
             result.invalid_reason = card.invalid_reason
-        for key in ("title", "employer", "location", "salary", "seniority", "snippet"):
+        for key in (
+            "title",
+            "employer",
+            "location",
+            "salary",
+            "seniority",
+            "snippet",
+            "employment_type",
+        ):
             _assign(result, key, getattr(card, key))
             for value in card.alternatives.get(key, []):
                 _assign(result, key, value)
@@ -357,10 +376,14 @@ def bodies(part: Row, platform: str, depth: int = 0) -> list[tuple[bool, str]]:
     ).decode("utf8", "replace")
     if mime == "text/plain":
         return [(False, raw)]
+    return [(True, raw if platform == "indeed" else _flatten(raw, platform))]
+
+
+def _flatten(raw: str, platform: str) -> str:
     parser = Links(platform)
     parser.feed(raw)
     parser.close()
-    return [(True, "".join(parser.lines))]
+    return "".join(parser.lines)
 
 
 def fields(card: Alert, lines: list[str], *, heading: bool = False) -> None:
@@ -424,8 +447,52 @@ def fields(card: Alert, lines: list[str], *, heading: bool = False) -> None:
 
 
 def extract(payload: Row, platform: str, key: str, date: str) -> list[Alert]:
+    return _extract(bodies(payload, platform), platform, key, date)
+
+
+def _extract(
+    parts: list[tuple[bool, str]], platform: str, key: str, date: str
+) -> list[Alert]:
+    if platform == "indeed":
+        from gmail_indeed import PREFIX, VERSION, Cards
+
+        parser = Cards(key, date)
+        flat = []
+        for html, body in parts:
+            if html:
+                parser.feed(body)
+                parser.finish()
+                parser.close()
+                body = _flatten(body, platform)
+            flat.append((html, body))
+        # Structured headings own their URLs, even when a field is absent.
+        for extra in _generic(flat, platform, key, date):
+            if extra.url.startswith(PREFIX):
+                extra.indeed_version = VERSION
+            if len(parser.cards) < 40:
+                parser.cards.setdefault(extra.url, extra)
+        return list(parser.cards.values())
+    if platform == "efinancialcareers":
+        from gmail_efinancial import extract_cards, identifier
+
+        anchored = extract_cards(parts, key, date)
+        if anchored:
+            grouped = {identifier(c.url): c for c in anchored}
+            for extra in _generic(parts, platform, key, date):
+                number = identifier(extra.url)
+                if number in grouped:
+                    continue
+                if len(grouped) < 40:
+                    grouped[number or extra.url] = extra
+            return list(grouped.values())
+    return _generic(parts, platform, key, date)
+
+
+def _generic(
+    parts: list[tuple[bool, str]], platform: str, key: str, date: str
+) -> list[Alert]:
     results: dict[str, Alert] = {}
-    for html, body in sorted(bodies(payload, platform), key=lambda item: not item[0]):
+    for html, body in sorted(parts, key=lambda item: not item[0]):
         # Separate blocks first. In a run without separators, use only the
         # orientation anchored by the outer edges. Never reuse an inner span.
         for block in re.split(
@@ -503,49 +570,149 @@ def rules(path: Path) -> tuple[int, dict[str, str], list[str]]:
     return max(1, min(int(data["days"]), 30)), addresses, subjects
 
 
+# Apply exclusions to the whole decoded subject, even when it also quotes
+# a job alert. Provider templates never authorize a sender or substitute for DMARC.
+NON_ALERT = re.compile(
+    r"security|password|newsletter|verification|sign.in|account|promoti|unsubscribe|"
+    r"marketing|settings|activate|confirm|preferences|invitation|reset|welcome|"
+    r"\b(?:your application|application (?:for|to|received|status|update|outcome|submitted|successful|decision)|applied to|you applied|applying|"
+    r"interviews?|assessments?|rejected|rejection|unsuccessful|not selected|"
+    r"not moving forward|not proceeding|unfortunately|regret|other candidates|"
+    r"position (?:has been )?(?:filled|closed)|status update|update on|"
+    r"messages?|inmail|recruiters?|recruiting you|reached out|contacted you|"
+    r"wants to (?:connect|chat|talk|hear)|connect with|connections?|networking|"
+    r"invited|profile views?|viewed your|sent you|follow up|invites? you|"
+    r"someone|sent a|wrote to you|replied|mentioned you|new follower|reminder|posted on|shared a post|your network|friend request|contact request|"
+    r"reach out|reaching out|let s (?:connect|talk|chat)|opportunity to connect|"
+    r"thank you for your interest|no longer (?:considering|accepting)|"
+    r"decided to|moved forward with|not be moving|declined|not moving ahead|"
+    r"privacy policy|terms of service|subscription|billing|manage alerts|change your|"
+    r"discounts?|save \d+|limited time|deals?|offers?|join us|weekly digest|"
+    r"news|headlines|editorial|weekly roundup|market update|career advice|"
+    r"webinars?|events?|sponsored|premium|sale|free trial|upgrade|"
+    r"survey|verify|log in|login|sign in|passcode|one time code)\b"
+)
+
+TEMPLATES = {
+    "linkedin": (
+        r"(?:\w+ ){1,16}at .+",
+        r".+ (?:is |are )?hiring for .+",
+    ),
+    "indeed": (
+        r".*\b\d+ (?:more |additional )(?:new )?(?:\w+ ){0,8}jobs?\b.*",
+        r".+ in .+ at .+",
+        r".+ jobs? (?:in|near) .+",
+        r".*\bjob recommendations?\b.*",
+    ),
+    "glassdoor": (
+        r".+ (?:is |are )?hiring in .+",
+        r".+ at .+ (?:fit|match)(?: for you| apply now)?",
+        r".+ at .+ and (?:\d+ )?more jobs?(?: .+)?",
+        r"just in at .+ this week .+ and more",
+    ),
+    "efinancialcareers": (
+        r".*\blatest jobs (?:picked for you|matching your profile)\b.*",
+        r".*\byour best job now\b.*",
+        r".*\brecommended job\b.*",
+    ),
+    "handshake": (
+        r".*\btop (?:matches|picks|match|candidate) for .+",
+        r"new .+ at .+",
+        r".*\b(?:recommended|suggested|new) (?:positions|roles|opportunities) for you\b.*",
+    ),
+}
+
+
+def alert_subject(platform: str, raw: str, subjects: list[str]) -> bool:
+    decoded = unicodedata.normalize(
+        "NFKC", str(make_header(decode_header(raw)))
+    ).casefold()
+    decoded = re.sub(r"[\u200b-\u200f\ufeff]", "", decoded).strip()
+    text = re.sub(r"[\W_]+", " ", decoded).strip()
+    if not text or re.match(r"^(?:re|fw|fwd)\s*:", decoded) or NON_ALERT.search(text):
+        return False
+    if any(re.search(r"\b" + re.escape(s) + r"s?\b", text) for s in subjects):
+        return True
+    # Bound free-form template matching on untrusted headers.
+    if len(text) > 300:
+        return False
+    if any(re.fullmatch(pattern, text) for pattern in TEMPLATES.get(platform, ())):
+        return True
+    if platform == "handshake" and text.endswith(" and more"):
+        return bool(re.search(r"\w\s*[,;•|·]\s*\w", decoded))
+    # Some LinkedIn alerts contain just a short occupational title. Avoid
+    # treating arbitrary subject lines from these addresses as recommendations.
+    if re.search(
+        r"\b(?:you|your|our|we|someone|today|this|the|please|order|member|register|discover|click|notification)\b",
+        text,
+    ):
+        return False
+    return platform == "linkedin" and bool(
+        re.fullmatch(
+            r"(?:[\w+#]+ ){0,8}\w{3,}(?:ist|ian|eer|er|yst|or)(?: (?:phd|ph d|i{1,3}|iv|\d+))?",
+            text,
+        )
+    )
+
+
 def authenticated(payload: Row, addresses: dict[str, str], subjects: list[str]) -> str:
+    provider, rejection = validation(payload, addresses, subjects)
+    return "" if rejection else provider
+
+
+def validation(
+    payload: Row, addresses: dict[str, str], subjects: list[str]
+) -> tuple[str, str]:
     headers: dict[str, list[str]] = {}
     for h in payload["headers"]:
         headers.setdefault(h["name"].lower(), []).append(h["value"])
-    if any(
-        len(headers.get(k, [])) != 1
-        for k in ("from", "subject", "authentication-results")
-    ):
-        return ""
+    if len(headers.get("from", [])) != 1:
+        return "unknown", "sender"
     addresses_seen = getaddresses(headers["from"])
     if len(addresses_seen) != 1:
-        return ""
+        return "unknown", "sender"
     sender = addresses_seen[0][1].lower()
     platform = addresses.get(sender, "")
-    subject = str(make_header(decode_header(headers["subject"][0]))).lower()
-    if (
-        not platform
-        or not any(re.search(r"\b" + re.escape(s) + r"s?\b", subject) for s in subjects)
-        or re.search(
-            r"^(re|fw|fwd):|security|password|newsletter|verification|sign.in|account|promoti|unsubscribe|marketing|application update|settings|activate|confirm|preferences|invitation|reset|welcome",
-            subject,
-        )
-    ):
-        return ""
+    if not platform:
+        host = sender.rpartition("@")[2]
+        return next(
+            (p for p, d in DOMAINS.items() if domain(host, d)), "unknown"
+        ), "sender"
+    if len(headers.get("subject", [])) != 1:
+        return platform, "subject"
+    if len(headers.get("authentication-results", [])) != 1:
+        return platform, "authentication"
+    if not alert_subject(platform, headers["subject"][0], subjects):
+        return platform, "subject"
     auth = headers["authentication-results"][0].lower().strip()
     if not auth.startswith("mx.google.com;"):
-        return ""
+        return platform, "authentication"
     aligned = re.search(
         r"(?:^|;)\s*dmarc=pass\b[^;]*?\bheader\.from=([\w.-]+)(?=\s|;|$)", auth
     )
-    return platform if aligned and aligned[1] == sender.split("@")[1] else ""
+    return platform, "" if aligned and aligned[1] == sender.split("@")[
+        1
+    ] else "authentication"
 
 
 def scan(
-    home: Path, seen: set[str], config: Path = CONFIG, *, retry: tuple[str, ...] = ()
+    home: Path,
+    seen: set[str],
+    config: Path = CONFIG,
+    *,
+    retry: tuple[str, ...] = (),
+    coverage: Coverage | None = None,
+    prior: dict[str, list[str]] | None = None,
 ) -> tuple[dict[str, list[Alert]], int, int]:
+    stats = coverage or Coverage()
+    prior = prior or {}
+    stats.retries = len(retry)
+    start = time.monotonic()
     days, addresses, subjects = rules(config)
     query = (
         f"newer_than:{days}d -has:attachment -in:spam -in:trash -in:sent -in:drafts "
         + "{"
         + " ".join("from:" + a for a in addresses)
-        + "} {"
-        + " ".join(f'subject:"{s}"' for s in subjects)
         + "}"
     )
     token = gmail_auth.access(home)
@@ -561,6 +728,7 @@ def scan(
             for attempt in range(2):
                 if not gmail_auth.connected(home):
                     raise gmail_auth.AuthorizationError("Gmail disconnected.")
+                stats.requests += 1
                 response = client.get(
                     API + ("/" + identifier if identifier else ""),
                     params=params,
@@ -577,6 +745,19 @@ def scan(
                 return result
             raise ValueError("Gmail unavailable")
 
+        pending: set[str] = set()
+        listed: set[str] = set()
+
+        def finish() -> tuple[dict[str, list[Alert]], int, int]:
+            for key in pending:
+                provider = prior.get(stats.fingerprint(key), ["unknown"])[0]
+                stats.add(provider, "candidates")
+                stats.add(provider, "deferred")
+            now = time.monotonic()
+            stats.time_limit = now >= deadline
+            stats.elapsed_ms = round((now - start) * 1000)
+            return done, examined, errors
+
         page = ""
         for index in range(-1, 3):
             batch: Row = (
@@ -589,12 +770,28 @@ def scan(
                     **({"pageToken": page} if page else {}),
                 )
             )
+            if index >= 0:
+                stats.pages += 1
+                stats.more_pages = bool(batch.get("nextPageToken"))
+            for item in batch.get("messages", []):
+                identifier = item["id"]
+                if not identifier or identifier in listed:
+                    continue
+                listed.add(identifier)
+                if identifier in seen:
+                    provider = prior.get(stats.fingerprint(identifier), ["unknown"])[0]
+                    stats.add(provider, "candidates")
+                    stats.add(provider, "skipped")
+                else:
+                    pending.add(identifier)
             for row in batch.get("messages", []):
                 key = row["id"]
                 if key in seen or key in done or not key:
                     continue
                 if examined >= 20 or time.monotonic() >= deadline:
-                    return done, examined, errors
+                    return finish()
+                pending.discard(key)
+                platform = "unknown"
                 examined += 1
                 seen.add(key)
                 try:
@@ -604,13 +801,16 @@ def scan(
                         metadataHeaders=["From", "Subject", "Authentication-Results"],
                         fields="id,internalDate,sizeEstimate,payload(headers)",
                     )
-                    platform = authenticated(meta["payload"], addresses, subjects)
+                    platform, rejection = validation(
+                        meta["payload"], addresses, subjects
+                    )
                     stamp = int(meta["internalDate"]) / 1000
-                    if (
-                        not platform
-                        or not 0 <= time.time() - stamp <= days * 86400
-                        or meta["sizeEstimate"] > 2_000_000
-                    ):
+                    if not rejection and not 0 <= time.time() - stamp <= days * 86400:
+                        rejection = "outside_window"
+                    if not rejection and meta["sizeEstimate"] > 2_000_000:
+                        rejection = "oversize"
+                    if rejection:
+                        stats.observe(key, platform, rejection, prior)
                         if key in retry:
                             done[key] = []
                         continue
@@ -620,7 +820,19 @@ def scan(
                         format="full",
                         fields="id,payload(mimeType,filename,body/data,parts)",
                     )
-                    cards = extract(full["payload"], platform, key, date)
+                    parts = bodies(full["payload"], platform)
+                    cards = _extract(parts, platform, key, date)
+                    outcome = (
+                        "unsupported"
+                        if not parts
+                        else "no_urls"
+                        if not cards
+                        else "parsed"
+                        if any(valid_title(c.title) and not c.conflict for c in cards)
+                        else "invalid_cards"
+                    )
+                    stats.observe(key, platform, outcome, prior)
+                    stats.add(platform, "references", len(cards))
                     done[key] = cards
 
                 except (
@@ -631,8 +843,9 @@ def scan(
                     LookupError,
                     httpx.HTTPError,
                 ):
+                    stats.observe(key, platform, "errors", prior)
                     errors += 1
             page = batch.get("nextPageToken", "")
             if index >= 0 and not page:
                 break
-    return done, examined, errors
+    return finish()

@@ -145,10 +145,22 @@ Only **Discover More Jobs** reads Gmail. The grant technically permits reading
 the entire mailbox. Job Scout limits list/get requests to a 14-day alert search
 and checks sender, subject and Google-reported DMARC alignment before reading
 bodies. It never changes messages, labels or read status. It skips attachments
-and never requests email links, images or tracking pixels. Check the starter
-addresses and English subject phrases in [gmail_alerts.toml](gmail_alerts.toml)
-against your LinkedIn, Indeed, Glassdoor, Handshake and eFinancialCareers alerts.
-Unrecognized senders, templates and opaque redirects may be missed.
+and never requests email links, images or tracking pixels. The Gmail query uses the exact sender list in
+[gmail_alerts.toml](gmail_alerts.toml), with no subject clause. It excludes
+sent mail, drafts, spam, trash and messages with attachments. Local validation
+requires an exact sender match and aligned Google-reported DMARC pass.
+Application updates, rejections, recruiter and networking mail, newsletters,
+promotions and account or security notices are screened before positive matches.
+
+Shared English alert phrases still apply. Additional local templates cover
+LinkedIn role-at-employer, hiring and short title-only subjects, Indeed job counts
+and location digests, Glassdoor hiring and fit alerts, eFinancialCareers picked,
+matched and recommended jobs, and Handshake top matches and role lists.
+Subject recognition is heuristic. A match does not guarantee extractable cards.
+Earlier sender or subject rejections can be reconsidered within the same search
+window. Successfully processed unchanged messages remain skipped.
+Broader candidate retrieval can spend more of the shared metadata allowance
+on rejected messages. Check the provider diagnostics below for contention.
 
 Each run checks up to 20 messages, including a one-time parser v4 retry for older
 incomplete, invalid, excluded or conflicting alerts within the search window.
@@ -184,6 +196,97 @@ by posting count distinct identities. Superseded observations are counted
 separately. Known postings can also match applications. Old parser conflicts
 include reconstructable disagreements even when a prior outcome was retained.
 The detailed listing omits message identifiers, tracking links and email bodies.
+
+For provider coverage, run these offline commands after a connected discovery run.
+
+```sh
+PYTHONPATH=src .venv/bin/python -B gmail_diagnostics.py --providers
+PYTHONPATH=src .venv/bin/python -B gmail_diagnostics.py --providers --latest-run
+PYTHONPATH=src .venv/bin/python -B gmail_diagnostics.py --providers --detailed
+PYTHONPATH=src .venv/bin/python -B gmail_diagnostics.py --providers --latest-run --detailed
+```
+
+**Coverage** sums observed events across recorded Gmail runs by default.
+Repeated observations count again. The latest run is the latest Gmail attempt,
+including failed workers. Disconnected website-only searches produce no Gmail
+run. No earlier counts are reconstructed. A dash means unavailable. Zero means
+none observed within the shared query and limits. The unknown row includes
+IDs without attributable metadata. Sender attribution does not establish authenticity.
+
+Candidates include unique IDs on returned pages and the recovery list.
+The 20 shared slots include rejected and failed metadata reads. Deferred counts
+cover only known pending IDs. An unread page token cannot identify its providers.
+Compare LinkedIn slots on capped runs with attributed and unknown deferrals.
+Scan time covers Gmail intake including authentication. Requests count Gmail
+message API attempts including retries, excluding OAuth and employer requests.
+
+Detailed counts separate sender, subject, authentication, age and size rejection,
+unsupported MIME, no recognized links, invalid cards and successful parsing
+(at least one usable title). A changed template may look like a zero-link email.
+Preliminary and full recommendations are separate from evaluation attempts
+and actual visible additions. Shared posting outcomes use the first fresh
+reference, with later references counted as duplicates. Recovered references
+are separate from newly extracted references.
+
+The private leads database adds `gmail_coverage_runs` for counters and
+`gmail_coverage_seen` for salted one-way message fingerprints, last provider
+and outcome. Neither table stores message content, raw IDs, addresses or URLs.
+Unsupported and zero-link observations can be checked again within the search
+window after a parser version change.
+
+#### Indeed recovery
+
+Indeed revision 2 follows nested layout tables inside the linked heading’s
+card for employer and location. Only explicit pay and employment type can
+come from sibling rows in its immediate wrapper. It keeps the recognized `jk` URL, captures
+explicit pay and employment type when available, and leaves ambiguous fields
+blank. Repeated references are grouped by posting. Conflicts are held.
+
+The next user-initiated **Discover More Jobs** run prioritizes messages
+with incomplete Indeed metadata, including revision 1 attempts, within the
+existing 20-message budget.
+Authentication, age and size limits still apply. The private
+`gmail_messages.indeed_version` marker is independent of other providers.
+Exact-URL preliminary leads are rechecked in place against applications,
+manual archives, geographic screening and available employer postings.
+Queue deduplication still applies. A recovered reference need not add a lead.
+
+These read-only diagnostics show current evidence, including references
+that gained employer or location data over their previous extraction.
+Completeness measures field presence. Check conflict counts separately.
+
+```sh
+.venv/bin/python -B gmail_diagnostics.py --provider indeed --summary
+.venv/bin/python -B gmail_diagnostics.py --provider indeed --detailed
+```
+
+#### eFinancialCareers recovery
+
+Provider parser revision 1 uses direct plain-text `Apply now` links to close
+individual cards across blank lines. It supports single recommendations and
+both digest layouts. Visible text supplies the fields. Numeric posting IDs
+group repeated observations, and matching direct HTML evidence can supplement
+a card. Tracking links are never followed. Unknown fields stay empty and
+contradictions are held for inspection.
+
+On the next connected discovery, previously titleless eFinancialCareers
+messages with recognized listing IDs are tried before the search backlog
+within the shared 20-message limit. Normal metadata, authentication, age
+and size checks still apply. A provider-specific `gmail_messages.ef_version`
+marker is added on demand. The shared parser remains v4. Superseded evidence
+stays in private history. No recovery is run by these offline commands.
+
+```sh
+.venv/bin/python -B gmail_diagnostics.py --provider efinancialcareers --summary
+.venv/bin/python -B gmail_diagnostics.py --provider efinancialcareers --detailed
+```
+
+The summary counts current registry references and distinct posting keys.
+Duplicate references exclude the first occurrence. Application matches are
+reported separately. Recorded evaluation and addition totals are cumulative
+events across observed coverage runs and unavailable before instrumentation.
+Use `--providers --latest-run --detailed` to isolate one discovery run.
+Keep the detailed output private.
 
 **Website** and **Email** show independent discovery channels. A matching link
 can add a badge to an existing record, including an archived one. Looking up an

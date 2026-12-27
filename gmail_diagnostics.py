@@ -8,8 +8,11 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
-from gmail_alerts import PARSER, Alert, combine, valid_title
+from gmail_alerts import PARSER, Alert, combine, posting, valid_title
+from gmail_coverage import PROVIDERS
+from gmail_coverage import report as coverage_report
 from lead_bank import Submissions
 
 Row = dict[str, Any]
@@ -31,8 +34,45 @@ def _safe(value: str) -> str:
     )
 
 
+def posting_id(provider: str, url: str) -> str | None:
+    """Return only a provider-scoped public job identifier, never the query string."""
+    if provider not in PROVIDERS[:-1]:
+        return None
+    normalized = posting(url, provider)
+    if not normalized:
+        return None
+    parts = urlsplit(normalized)
+    if provider in {"indeed", "glassdoor"}:
+        return parse_qs(parts.query).get(
+            "jk" if provider == "indeed" else "jl", [None]
+        )[0]
+    if provider == "efinancialcareers":
+        found = re.search(r"(\d+)/?$", parts.path)
+        return (
+            found[1]
+            if found
+            and parts.hostname
+            and parts.hostname.endswith("efinancialcareers.com")
+            else None
+        )
+    found = re.fullmatch(
+        r"https://(?:www\.linkedin\.com/jobs/view|app\.joinhandshake\.com/stu/jobs)/(\d+)",
+        normalized,
+    )
+    return found[1] if found else None
+
+
+def providers(path: Path, *, latest: bool = False, detailed: bool = False) -> None:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        coverage_report(db, latest, detailed)
+
+
 def inspect(
-    path: Path, *, latest: bool = False, summary: bool = False
+    path: Path,
+    *,
+    latest: bool = False,
+    summary: bool = False,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     counts = Counter(
         dict.fromkeys(
@@ -57,15 +97,39 @@ def inspect(
             0,
         )
     )
-    report = {
+    report: Row = {
         "scope": f"parser {PARSER} cumulative"
         if latest
         else "all current registry observations, cumulative",
         "counts": counts,
     }
+    if provider:
+        report["provider"] = provider
+        report["recorded_run_totals"] = None
+        report["exclusion_reasons"] = Counter()
+        counts.update(
+            dict.fromkeys(
+                ("valid_employers", "valid_locations", "duplicate_references"), 0
+            )
+        )
     apps = path.with_name("applications.sqlite3")
     history = Submissions.load(apps) if apps.exists() else None
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if (
+            provider
+            and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='gmail_coverage_runs'"
+            ).fetchone()
+        ):
+            totals: Counter[str] = Counter()
+            for (raw_run,) in db.execute("SELECT summary FROM gmail_coverage_runs"):
+                run = json.loads(raw_run)
+                if run["status"] == "observed":
+                    values = run["counts"].get(provider, {})
+                    for field in ("preliminary_evaluations", "priority", "review"):
+                        totals[field] += values.get(field, 0)
+            if totals:
+                report["recorded_run_totals"] = dict(totals)
         if not db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gmail_postings'"
         ).fetchone():
@@ -75,11 +139,17 @@ def inspect(
             "SELECT posting_key,evidence,outcome FROM gmail_postings ORDER BY posting_key"
         ):
             records = list(json.loads(raw).values())
+            if provider:
+                records = [r for r in records if r.get("platform") == provider]
             current = [r for r in records if r.get("parser") == PARSER]
             rows = current if latest else records
             if not rows:
                 continue
             counts["unique_posting_ids"] += 1
+            if provider:
+                counts["duplicate_references"] += len(rows) - 1
+                counts["valid_employers"] += sum(bool(r.get("employer")) for r in rows)
+                counts["valid_locations"] += sum(bool(r.get("location")) for r in rows)
             previous = [item for c in records for item in c.get("history", [])]
             counts["superseded_observations"] += len(previous)
             active = current or records
@@ -104,6 +174,57 @@ def inspect(
                 and _legacy_conflict(previous)
             ):
                 counts["resolved_conflicts"] += 1
+            if provider:
+                reason_group = (
+                    "application duplicate"
+                    if submitted
+                    else "conflicting evidence"
+                    if conflict
+                    else "missing or invalid title"
+                    if not merged.title
+                    else next(
+                        (
+                            label
+                            for label in (
+                                "known",
+                                "Held",
+                                "excluded by preliminary screening",
+                                "Incomplete",
+                            )
+                            if outcome.startswith(label)
+                        ),
+                        "",
+                    )
+                )
+                if reason_group:
+                    report["exclusion_reasons"][reason_group] += 1
+            if provider == "indeed":
+                for field in ("title", "employer", "location"):
+                    present = bool(getattr(merged, field))
+                    counts[f"unique_with_{field}"] += int(present)
+                    counts[f"unique_missing_{field}"] += int(not present)
+                recovered = 0
+                for item in rows:
+                    old = item.get("history", [])
+                    if (
+                        item.get("indeed_version")
+                        and old
+                        and any(
+                            not old[-1].get(f) and item.get(f)
+                            for f in ("employer", "location")
+                        )
+                    ):
+                        recovered += 1
+                counts["references_with_recovered_fields"] += recovered
+                counts["unique_with_recovered_fields"] += int(bool(recovered))
+                counts["unique_complete_undisputed"] += int(
+                    bool(
+                        merged.title
+                        and merged.employer
+                        and merged.location
+                        and not conflict
+                    )
+                )
             if submitted:
                 counts["application_duplicates"] += 1
             if outcome == "known":
@@ -152,12 +273,35 @@ def inspect(
                 print(
                     json.dumps(
                         {
+                            "provider": c.get("platform")
+                            if c.get("platform") in PROVIDERS
+                            else "unknown",
+                            "posting_id": posting_id(c.get("platform", ""), c["url"]),
                             "linkedin_id": match[1] if match else None,
                             "parser": c.get("parser", "legacy"),
                             **{
                                 k: _safe(c.get(k, ""))
                                 for k in ("title", "employer", "location")
                             },
+                            **(
+                                {
+                                    "employment_type": _safe(
+                                        c.get("employment_type", "")
+                                    ),
+                                    "compensation": _safe(c.get("salary", "")),
+                                    "provider_version": c.get(
+                                        "indeed_version"
+                                        if provider == "indeed"
+                                        else "ef_version",
+                                        0,
+                                    ),
+                                    "conflicting_fields": sorted(
+                                        c.get("alternatives", {})
+                                    ),
+                                }
+                                if provider in {"efinancialcareers", "indeed"}
+                                else {}
+                            ),
                             "conflict": affected,
                             "outcome": _safe(outcome),
                             "reason": _safe(reason),
@@ -165,7 +309,7 @@ def inspect(
                         ensure_ascii=False,
                     )
                 )
-    if summary:
+    if summary or provider:
         print(json.dumps(report, indent=2))
     return report
 
@@ -174,7 +318,30 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--latest-parser-only", action="store_true")
     cli.add_argument("--summary", action="store_true")
+    cli.add_argument("--provider", choices=PROVIDERS[:-1])
+    cli.add_argument("--providers", action="store_true")
+    cli.add_argument("--latest-run", action="store_true")
+    cli.add_argument("--detailed", action="store_true")
     args = cli.parse_args()
+    if args.provider:
+        if args.providers or args.latest_run or (args.detailed and args.summary):
+            cli.error("Use --provider with --summary or --detailed")
+        inspect(
+            Path(__file__).resolve().parent / "private/web/leads.sqlite3",
+            latest=args.latest_parser_only,
+            summary=not args.detailed,
+            provider=args.provider,
+        )
+        raise SystemExit
+    if args.providers:
+        providers(
+            Path(__file__).resolve().parent / "private/web/leads.sqlite3",
+            latest=args.latest_run,
+            detailed=args.detailed,
+        )
+        raise SystemExit
+    if args.detailed or args.latest_run:
+        cli.error("--latest-run and --detailed require --providers")
     inspect(
         Path(__file__).resolve().parent / "private/web/leads.sqlite3",
         latest=args.latest_parser_only,

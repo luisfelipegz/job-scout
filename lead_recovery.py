@@ -103,7 +103,11 @@ def sources(
         prior = json.loads(row.get("Gmail alerts") or "[]")
         merged = {(a["message"], a["url"]): a for a in prior}
         for card in cards:
-            merged.setdefault((card.message, card.url), asdict(card))
+            identity = (card.message, card.url)
+            if card.indeed_version > merged.get(identity, {}).get("indeed_version", 0):
+                merged[identity] = asdict(card)
+            else:
+                merged.setdefault(identity, asdict(card))
         row["Gmail alerts"] = json.dumps(list(merged.values()))
     if row.get("Gmail alerts"):
         current.add("Email")
@@ -183,15 +187,52 @@ def upgrade(old: dict[str, Any], full: Lead) -> None:
         old["Qualification check"] = ""
 
 
+def indeed_candidate(
+    row: Lead, batch: Batch, history: Submissions, settings: Settings
+) -> Lead:
+    """Preview only undisputed metadata fills for same-run employer matching.
+
+    The write transaction rechecks the stored lead before applying any plan.
+    """
+    if row.get("Evaluation") != "preliminary":
+        return row
+    url = row.get("Application URL", "")
+    ref = reference(url)
+    cards = batch.links.get(ref, [])
+    if not any(c.indeed_version for c in cards):
+        return row
+    defaults = json.loads(row.get("Alert defaults") or "[]")
+    if defaults != [row["Employer"], row["Job title"], row["Location"], url]:
+        return row
+    card = combine(cards)
+    if (
+        ref in batch.conflicts
+        or card.title != row["Job title"]
+        or not card.employer
+        or not card.location
+        or row["Employer"] not in ("", card.employer)
+        or row["Location"] not in ("", card.location)
+        or history.matches(card.employer, card.title, identities(row))
+        or not preliminary(card, settings)
+    ):
+        return {**row, "Evaluation": "withheld"}
+    return {**row, "Employer": card.employer, "Location": card.location}
+
+
 def repair(
-    db: sqlite3.Connection, batch: Batch, history: Submissions, settings: Settings
+    db: sqlite3.Connection,
+    batch: Batch,
+    history: Submissions,
+    settings: Settings,
+    *,
+    indeed_only: bool = False,
 ) -> None:
     """Recheck exact URL matches only. Never transfer decisions to a changed identity."""
     fresh = {
         reference(c.url)
         for cards in batch.messages.values()
         for c in cards
-        if c.parser == PARSER
+        if c.parser == PARSER and bool(c.indeed_version) == indeed_only
     }
     if not fresh:
         return
@@ -296,6 +337,8 @@ def repair(
                 batch.outcomes[ref] = "application duplicate"
                 group = None
             else:
+                if card.indeed_version:
+                    batch.screened.add(ref)
                 batch.preliminary += 1
                 group = preliminary(card, settings)
                 batch.outcomes[ref] = (

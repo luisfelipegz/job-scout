@@ -821,6 +821,11 @@ def test_gmail_pipeline(files: tuple[Path, Path, Path]) -> None:
         original["Original description"] == JOB.description and original["Eligibility"]
     )
     with closing(sqlite3.connect(leads)) as db:
+        saved = json.loads(
+            db.execute("select summary from gmail_coverage_runs").fetchone()[0]
+        )["counts"]["linkedin"]
+        assert saved["full_evaluations"] == saved["full"] == saved["duplicates"] == 2
+        assert saved["priority"] == saved["review"] == 1
         assert db.execute("SELECT count(*) FROM gmail_messages").fetchone() == (2,)
         assert db.execute("SELECT count(*) FROM gmail_postings").fetchone() == (3,)
         assert db.execute("SELECT count(*) FROM leads").fetchone() == (6,)
@@ -829,7 +834,8 @@ def test_gmail_pipeline(files: tuple[Path, Path, Path]) -> None:
         ).fetchone() == (1,)
     with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as check:
         collect(legacy.parent, leads, [])
-        check.assert_called_once_with(legacy.parent, {"m1", "m2"})
+        check.assert_called_once()
+        assert check.call_args.args == (legacy.parent, {"m1", "m2"})
     save_feedback(leads, original, RATINGS[1], "unchanged")
     archive_lead(leads, queues(leads)["Priority"][0], "Other")
     again = Batch({"m3": [replace(first, message="m3")]}, 1)
@@ -997,6 +1003,16 @@ def test_preliminary_progression(files: tuple[Path, Path, Path]) -> None:
         summary = scan(files)
         assert not infer.call_args.args[1]
     assert summary["gmail_review"] == 1 and summary["gmail_preliminary"] == 1
+    with closing(worker.readonly(lead_db)) as db:
+        saved = json.loads(
+            db.execute("select summary from gmail_coverage_runs").fetchone()[0]
+        )["counts"]["linkedin"]
+        assert (
+            saved["preliminary_evaluations"]
+            == saved["preliminary"]
+            == saved["review"]
+            == 1
+        )
     original = queues(lead_db)["Review"][-1]
     label = lead_entry(original, "Review")[0]
     assert (
@@ -1101,7 +1117,8 @@ def test_recover_once(files: tuple[Path, Path, Path]) -> None:
         assert scan(files)["gmail_review"] == 1
     with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as check:
         result = collect(files[0].parent, dbpath, [])
-        check.assert_called_once_with(files[0].parent, {"abc"})
+        check.assert_called_once()
+        assert check.call_args.args == (files[0].parent, {"abc"})
     with closing(sqlite3.connect(dbpath)) as db:
         assert db.execute("SELECT parser FROM gmail_messages").fetchone() == (4,)
         assert db.execute("SELECT count(*) FROM leads").fetchone() == (5,)
@@ -1185,7 +1202,8 @@ def test_parser_v4_replaces_shifted_fields_once(files, capsys):
     assert row["outcome"].startswith("preliminary ")
     with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as fetch:
         again = collect(legacy.parent, path, [])
-        fetch.assert_called_once_with(legacy.parent, {"old"})
+        fetch.assert_called_once()
+        assert fetch.call_args.args == (legacy.parent, {"old"})
         assert not again.links
 
 
@@ -1502,7 +1520,8 @@ def test_v4_repair(files, case, capsys):
     assert "private-id" not in capsys.readouterr().out
     with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as fetch:
         assert not collect(legacy.parent, path, []).links
-        fetch.assert_called_once_with(legacy.parent, {old.message})
+        fetch.assert_called_once()
+        assert fetch.call_args.args == (legacy.parent, {old.message})
     assert snapshot == path.read_bytes()
 
 
@@ -2025,3 +2044,119 @@ def test_submitted_role_blocks_confirmed_return(files):
         )
     assert scan(files, JOB)["reconsidered"] == 0
     assert _saved(files)["Archive reason"] == "Confirmed closed"
+
+
+def test_efinancial_recovery_application_and_replay(files):
+    import base64
+
+    from gmail_alerts import Alert, extract
+    from gmail_diagnostics import inspect
+    from gmail_discovery import Batch, collect
+
+    legacy, apps, leads = files
+    provider = "efinancialcareers"
+    urls = [
+        f"https://www.efinancialcareers.com/jobs-Research_Scientist.id{100 + i}"
+        for i in range(2)
+    ]
+    with closing(sqlite3.connect(apps)) as db, db:
+        db.execute("UPDATE applications SET job_url=?", (urls[0],))
+    before = apps.read_bytes()
+    with closing(sqlite3.connect(leads)) as db, db:
+        Batch(
+            {"retry": [Alert("retry", "date", provider, url, parser=4) for url in urls]}
+        ).store(db)
+    body = "".join(
+        f"Research Scientist\nExample {i}\nChicago, IL\n\nPermanent\n\nApply now: {url}\n"
+        for i, url in enumerate(urls)
+    )
+    cards = extract(
+        {
+            "mimeType": "text/plain",
+            "body": {"data": base64.urlsafe_b64encode(body.encode()).decode()},
+        },
+        provider,
+        "retry",
+        "date",
+    )
+    with (
+        patch("gmail_discovery.scan", return_value=({"retry": cards}, 1, 0)),
+        patch("gmail_discovery.retrieve", return_value=[]),
+    ):
+        batch = collect(legacy.parent, leads, [])
+    with patch("gmail_discovery.optional", return_value=batch):
+        summary = scan(files)
+    assert summary["gmail_preliminary"] == 1
+    assert summary["gmail_priority"] + summary["gmail_review"] == 1
+    report = inspect(leads, provider=provider, summary=True)
+    assert report["counts"]["application_duplicates"] == 1
+    assert report["recorded_run_totals"]["preliminary_evaluations"] == 1
+    with patch("gmail_discovery.optional", return_value=Batch({"retry": cards}, 1)):
+        again = scan(files)
+        assert again["gmail_review"] == again["gmail_priority"] == 0
+    with closing(worker.readonly(leads)) as db:
+        records = [
+            json.loads(raw)
+            for (raw,) in db.execute("SELECT fields FROM leads WHERE job_id<0")
+        ]
+    assert len(records) == 1 and records[0]["Application URL"] == urls[1]
+    assert records[0]["Discovery sources"] == "Email" and apps.read_bytes() == before
+
+
+@pytest.mark.parametrize("case", ["submitted", "archive", "geo", "feedback", "enrich"])
+def test_indeed_recovery(files, case):
+    from gmail_alerts import PARSER, Alert
+    from gmail_discovery import Batch
+    from gmail_indeed import PREFIX, VERSION
+    from lead_recovery import partial_lead, sources
+
+    _, apps, path = files
+    old = Alert("msg", "date", "indeed", PREFIX + "abc1", JOB.title, parser=PARSER)
+    lead = partial_lead(old, -50, "Review")
+    sources(lead, cards=[old])
+    lead.update({"Notes": "retain", "Fit rating": RATINGS[1]})
+    if case == "feedback":
+        lead["Web queue"] = "Review"
+    if case == "submitted":
+        with closing(sqlite3.connect(apps)) as db, db:
+            db.execute(
+                "update applications set company=?,position=?", (JOB.company, JOB.title)
+            )
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("insert into leads values(-50,?,NULL)", (json.dumps(lead),))
+        Batch({"msg": [old]}).store(db)
+        if case == "archive":
+            archived = partial_lead(
+                replace(old, employer=JOB.company, url=PREFIX + "other"), -51, "Review"
+            )
+            archived["Archive reason"] = "Not interested"
+            db.execute("insert into leads values(-51,?,NULL)", (json.dumps(archived),))
+    before = apps.read_bytes()
+    card = replace(
+        old,
+        employer=JOB.company,
+        location="London, United Kingdom" if case == "geo" else "New York, NY",
+        indeed_version=VERSION,
+    )
+    jobs = [replace(JOB, description=JOB.description * 3)] if case == "enrich" else []
+    for _ in range(2):
+        with patch("gmail_discovery.optional", return_value=Batch({"msg": [card]}, 1)):
+            scan(files, *jobs)
+        row = _saved(files)
+        assert row["Employer"] == JOB.company and row["Location"] == card.location
+        assert row["Notes"] == "retain" and row["Fit rating"] == RATINGS[1]
+        assert row["Application URL"] == old.url and row["Job Scout ID"] == "-50"
+        assert len(json.loads(row["Previous alert defaults"])) == 1
+        assert json.loads(row["Gmail alerts"])[0]["employer"] == JOB.company
+        active = [
+            r["Job Scout ID"]
+            for g, rows in queues(path, apps).items()
+            if g != "Unclassified"
+            for r in rows
+        ]
+        assert ("-50" in active) == (case in {"feedback", "enrich"})
+        if case == "feedback":
+            assert row["Web queue"] == "Review"
+        if case == "enrich":
+            assert row["Enrichment confidence"] == "high"
+        assert apps.read_bytes() == before
