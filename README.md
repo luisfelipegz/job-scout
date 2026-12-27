@@ -234,6 +234,30 @@ and outcome. Neither table stores message content, raw IDs, addresses or URLs.
 Unsupported and zero-link observations can be checked again within the search
 window after a parser version change.
 
+#### Glassdoor recovery
+
+Glassdoor revision 1 reads the employer, position, location and explicit
+pay or employment type inside each direct listing anchor. A 13-digit
+`jobListingId` on the official partner listing page and an equivalent
+`jl` link share a posting identity. Tracking parameters are discarded.
+Redirect-only links are skipped. URL recognition does not verify availability.
+
+On user-initiated discovery, the worker matches private coverage fingerprints
+to previously processed Glassdoor messages marked `no_urls`. It retries them
+within the existing shared allowance and repeats authentication, age and size
+checks. A separate `gmail_messages.glassdoor_version` marker prevents repeated
+attempts even when a message contains only unsupported links. Failed requests
+remain retryable. Normal application and archive protections still apply.
+
+```sh
+.venv/bin/python -B gmail_diagnostics.py --provider glassdoor --summary
+.venv/bin/python -B gmail_diagnostics.py --provider glassdoor --detailed
+```
+
+Recovered references count observations from previously empty messages.
+Unique recovered postings count each identity once. Both can exceed visible
+additions after screening and deduplication.
+
 #### Indeed recovery
 
 Indeed revision 2 follows nested layout tables inside the linked heading’s

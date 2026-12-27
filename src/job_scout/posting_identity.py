@@ -1,11 +1,65 @@
 """Local matching keys shared by discovery and historical reconciliation."""
 
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
+
+
+def glassdoor_listing(url: str) -> str:
+    """Validate a direct listing locally. Do not resolve tracking redirects."""
+    if len(url) > 4096 or re.search(r"[\s\\\x00-\x1f]", url):
+        return ""
+    try:
+        parts = urlsplit(url)
+        params = parse_qs(parts.query, keep_blank_values=True, max_num_fields=60)
+    except ValueError:
+        return ""
+    if parts.scheme != "https" or parts.netloc not in {
+        "www.glassdoor.com",
+        "glassdoor.com",
+    }:
+        return ""
+    partner = parts.path == "/partner/jobListing.htm"
+    if not partner and not re.fullmatch(
+        r"/(?:job-listing|jobs)/[\w.-]+/?", parts.path, re.IGNORECASE
+    ):
+        return ""
+    if parts.path.rstrip("/").split("/")[-1].casefold() in {
+        ".",
+        "..",
+        "search",
+        "category",
+        "profile",
+        "account",
+        "unsubscribe",
+        "preferences",
+        "index.htm",
+    }:
+        return ""
+    if any(
+        k.casefold() in {"jl", "joblistingid"} and k not in {"jobListingId", "jl"}
+        for k in params
+    ):
+        return ""
+    direct = params.get("jobListingId", [])
+    legacy = params.get("jl", [])
+    if direct and (
+        not partner or len(direct) != 1 or not re.fullmatch("[0-9]{13}", direct[0])
+    ):
+        return ""
+    if legacy and (len(legacy) != 1 or not re.fullmatch("[0-9]{4,13}", legacy[0])):
+        return ""
+    if len(set(direct + legacy)) != 1:
+        return ""
+    number = (direct or legacy)[0]
+    if len(number) == 13:
+        return "https://www.glassdoor.com/partner/jobListing.htm?jobListingId=" + number
+    return f"https://{parts.netloc}{parts.path}?jl={number}"
 
 
 def canonical(url: str) -> str:
     """Remove tracking parameters but retain identifiers in query strings."""
+    if "glassdoor.com/" in url and (listing := glassdoor_listing(url)):
+        url = listing
     parts = urlsplit(url)
     params = sorted(
         (k, v)

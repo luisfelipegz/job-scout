@@ -42,10 +42,12 @@ def posting_id(provider: str, url: str) -> str | None:
     if not normalized:
         return None
     parts = urlsplit(normalized)
-    if provider in {"indeed", "glassdoor"}:
-        return parse_qs(parts.query).get(
-            "jk" if provider == "indeed" else "jl", [None]
-        )[0]
+    if provider == "glassdoor":
+        query = parse_qs(parts.query)
+        ids = query.get("jobListingId") or query.get("jl")
+        return ids[0] if ids else None
+    if provider == "indeed":
+        return parse_qs(parts.query).get("jk", [None])[0]
     if provider == "efinancialcareers":
         found = re.search(r"(\d+)/?$", parts.path)
         return (
@@ -110,6 +112,25 @@ def inspect(
         counts.update(
             dict.fromkeys(
                 ("valid_employers", "valid_locations", "duplicate_references"), 0
+            )
+        )
+    if provider == "glassdoor":
+        counts.update(
+            dict.fromkeys(
+                (
+                    "recovered_references",
+                    "unique_recovered_postings",
+                    "unique_complete_undisputed",
+                    "references_with_compensation",
+                    "unique_with_compensation",
+                    "unique_with_title",
+                    "unique_with_employer",
+                    "unique_with_location",
+                    "unique_missing_title",
+                    "unique_missing_employer",
+                    "unique_missing_location",
+                ),
+                0,
             )
         )
     apps = path.with_name("applications.sqlite3")
@@ -198,25 +219,36 @@ def inspect(
                 )
                 if reason_group:
                     report["exclusion_reasons"][reason_group] += 1
-            if provider == "indeed":
+            if provider in {"indeed", "glassdoor"}:
                 for field in ("title", "employer", "location"):
                     present = bool(getattr(merged, field))
                     counts[f"unique_with_{field}"] += int(present)
                     counts[f"unique_missing_{field}"] += int(not present)
-                recovered = 0
-                for item in rows:
-                    old = item.get("history", [])
-                    if (
-                        item.get("indeed_version")
-                        and old
-                        and any(
-                            not old[-1].get(f) and item.get(f)
-                            for f in ("employer", "location")
-                        )
-                    ):
-                        recovered += 1
-                counts["references_with_recovered_fields"] += recovered
-                counts["unique_with_recovered_fields"] += int(bool(recovered))
+                if provider == "glassdoor":
+                    recovered = sum(
+                        bool(item.get("glassdoor_recovered")) for item in rows
+                    )
+                    counts["recovered_references"] += recovered
+                    counts["unique_recovered_postings"] += int(bool(recovered))
+                    counts["references_with_compensation"] += sum(
+                        bool(item.get("salary")) for item in rows
+                    )
+                    counts["unique_with_compensation"] += int(bool(merged.salary))
+                else:
+                    recovered = 0
+                    for item in rows:
+                        old = item.get("history", [])
+                        if (
+                            item.get("indeed_version")
+                            and old
+                            and any(
+                                not old[-1].get(f) and item.get(f)
+                                for f in ("employer", "location")
+                            )
+                        ):
+                            recovered += 1
+                    counts["references_with_recovered_fields"] += recovered
+                    counts["unique_with_recovered_fields"] += int(bool(recovered))
                 counts["unique_complete_undisputed"] += int(
                     bool(
                         merged.title
@@ -290,16 +322,22 @@ def inspect(
                                     ),
                                     "compensation": _safe(c.get("salary", "")),
                                     "provider_version": c.get(
-                                        "indeed_version"
-                                        if provider == "indeed"
-                                        else "ef_version",
+                                        "ef_version"
+                                        if provider == "efinancialcareers"
+                                        else f"{provider}_version",
                                         0,
                                     ),
                                     "conflicting_fields": sorted(
                                         c.get("alternatives", {})
                                     ),
                                 }
-                                if provider in {"efinancialcareers", "indeed"}
+                                if provider
+                                in {"efinancialcareers", "indeed", "glassdoor"}
+                                else {}
+                            ),
+                            **(
+                                {"recovered": bool(c.get("glassdoor_recovered"))}
+                                if provider == "glassdoor"
                                 else {}
                             ),
                             "conflict": affected,

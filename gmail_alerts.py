@@ -20,7 +20,7 @@ import gmail_auth
 from gmail_coverage import Coverage
 from job_scout.expansion.alerts import marketplace
 from job_scout.expansion.intake import resolve
-from job_scout.posting_identity import name, role
+from job_scout.posting_identity import glassdoor_listing, name, role
 
 PARSER = 4
 CONFIG = Path(__file__).with_suffix(".toml")
@@ -54,6 +54,8 @@ class Alert:
     employment_type: str = ""
     ef_version: int = 0
     indeed_version: int = 0
+    glassdoor_version: int = 0
+    glassdoor_recovered: bool = False
 
 
 def domain(host: str, root: str) -> bool:
@@ -79,6 +81,8 @@ def posting(link: str, platform: str, *, wrapped: bool = False) -> str:
         return f"https://{p.hostname}{p.path.rstrip('/')}"
     if not domain(p.hostname, DOMAINS[platform]):
         return ""
+    if platform == "glassdoor":
+        return glassdoor_listing(link)
     targets = [
         v
         for k in ("url", "target", "redirect", "redirect_url", "dest", "destination")
@@ -98,21 +102,13 @@ def posting(link: str, platform: str, *, wrapped: bool = False) -> str:
             else "app.joinhandshake.com/stu/jobs"
         )
         return f"https://{prefix}/{match[1]}"
-    for site, param in [
-        ("indeed", "jk"),
-        ("glassdoor", "jl"),
-    ]:
-        ids = query.get(param, [])
-        if (
-            platform == site
-            and len(ids) == 1
-            and re.fullmatch("[a-zA-Z0-9_-]{4,80}", ids[0])
-        ):
-            return (
-                f"https://www.indeed.com/viewjob?jk={ids[0]}"
-                if site == "indeed"
-                else f"https://{p.hostname}{p.path}?jl={ids[0]}"
-            )
+    ids = query.get("jk", [])
+    if (
+        platform == "indeed"
+        and len(ids) == 1
+        and re.fullmatch("[a-zA-Z0-9_-]{4,80}", ids[0])
+    ):
+        return f"https://www.indeed.com/viewjob?jk={ids[0]}"
     if platform == "efinancialcareers" and re.fullmatch(
         r"/jobs?[-/][\w.,-]*\d+/?", p.path
     ):
@@ -216,6 +212,8 @@ def combine(cards: list[Alert]) -> Alert:
         first.url,
         parser=first.parser,
         ef_version=first.ef_version,
+        glassdoor_version=first.glassdoor_version,
+        glassdoor_recovered=first.glassdoor_recovered,
         indeed_version=max(c.indeed_version for c in cards),
     )
     for card in cards:
@@ -376,7 +374,9 @@ def bodies(part: Row, platform: str, depth: int = 0) -> list[tuple[bool, str]]:
     ).decode("utf8", "replace")
     if mime == "text/plain":
         return [(False, raw)]
-    return [(True, raw if platform == "indeed" else _flatten(raw, platform))]
+    return [
+        (True, raw if platform in {"indeed", "glassdoor"} else _flatten(raw, platform))
+    ]
 
 
 def _flatten(raw: str, platform: str) -> str:
@@ -453,6 +453,10 @@ def extract(payload: Row, platform: str, key: str, date: str) -> list[Alert]:
 def _extract(
     parts: list[tuple[bool, str]], platform: str, key: str, date: str
 ) -> list[Alert]:
+    if platform == "glassdoor":
+        from gmail_glassdoor import extract_cards
+
+        return extract_cards(parts, key, date)
     if platform == "indeed":
         from gmail_indeed import PREFIX, VERSION, Cards
 

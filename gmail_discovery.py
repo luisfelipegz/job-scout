@@ -12,6 +12,7 @@ from pathlib import Path
 
 import gmail_auth
 import gmail_efinancial as ef
+import gmail_glassdoor as gd
 import gmail_indeed as indeed
 from gmail_alerts import PARSER, Alert, combine, scan, valid_title
 from gmail_coverage import Coverage
@@ -61,6 +62,7 @@ class Batch:
     full_recommendations: set[str] = field(default_factory=set)
 
     ef_keys: dict[str, str] = field(default_factory=dict)
+    glassdoor_attempts: set[str] = field(default_factory=set)
     indeed_attempts: set[str] = field(default_factory=set)
     ef_attempts: set[str] = field(default_factory=set)
 
@@ -77,6 +79,12 @@ class Batch:
         for key, cards in self.links.items():
             fresh = [c for c in cards if c.message in self.messages]
             provider = (fresh or cards)[0].platform
+            if provider == gd.PROVIDER:
+                stats.add(
+                    provider,
+                    "recovered_refs",
+                    sum(c.glassdoor_recovered for c in fresh),
+                )
             # Count one outcome per shared reference; repeated occurrences
             # are attributed to the actual originating email.
             for c in fresh[1:]:
@@ -161,6 +169,7 @@ class Batch:
                         old.get("parser", 0) < PARSER
                         or old.get("ef_version", 0) < c.ef_version
                         or old.get("indeed_version", 0) < c.indeed_version
+                        or old.get("glassdoor_version", 0) < c.glassdoor_version
                     ):
                         previous = [
                             *previous,
@@ -220,6 +229,19 @@ class Batch:
             db.executemany(
                 "UPDATE gmail_messages SET indeed_version=? WHERE message_id=? AND indeed_version<?",
                 [(indeed.VERSION, m, indeed.VERSION) for m in self.indeed_attempts],
+            )
+
+        if self.glassdoor_attempts:
+            if not any(
+                r[1] == "glassdoor_version"
+                for r in db.execute("PRAGMA table_info(gmail_messages)")
+            ):
+                db.execute(
+                    "ALTER TABLE gmail_messages ADD COLUMN glassdoor_version INTEGER NOT NULL DEFAULT 0"
+                )
+            db.executemany(
+                "UPDATE gmail_messages SET glassdoor_version=? WHERE message_id=? AND glassdoor_version<?",
+                [(gd.VERSION, m, gd.VERSION) for m in self.glassdoor_attempts],
             )
 
     def summary(self) -> dict[str, int | list[str]]:
@@ -299,6 +321,26 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
             )
             else set()
         )
+        glassdoor_done = (
+            {
+                r[0]
+                for r in db.execute(
+                    "SELECT message_id FROM gmail_messages WHERE glassdoor_version>=?",
+                    (gd.VERSION,),
+                )
+            }
+            if any(
+                r[1] == "glassdoor_version"
+                for r in db.execute("PRAGMA table_info(gmail_messages)")
+            )
+            else set()
+        )
+        # No posting row exists for the old parser's zero-link messages.
+        glassdoor_retry = {
+            m
+            for m in seen - glassdoor_done
+            if observations.get(coverage.fingerprint(m)) == [gd.PROVIDER, "no_urls"]
+        }
         saved: list[Alert] = []
         prior: dict[str, list[Alert]] = {}
         disputed: dict[str, set[str]] = {}
@@ -377,22 +419,29 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
             or (key not in parsed and observation[1] in {"unsupported", "no_urls"})
         ):
             seen.discard(key)
-    retry.update(ef_retry | indeed_retry)
+    retry.update(ef_retry | indeed_retry | glassdoor_retry)
     messages, examined, errors = scan(
         home,
         seen - retry,
         retry=tuple(
-            sorted(indeed_retry)
-            + sorted(ef_retry - indeed_retry)
-            + sorted(retry - ef_retry - indeed_retry)
+            sorted(glassdoor_retry)
+            + sorted(indeed_retry - glassdoor_retry)
+            + sorted(ef_retry - indeed_retry - glassdoor_retry)
+            + sorted(retry - ef_retry - indeed_retry - glassdoor_retry)
         ),
         coverage=coverage,
         prior=observations,
     )
+    # A transient read failure has no durable parser result. Keep the
+    # previous no_urls marker for retries while retaining run error counts.
+    for m in glassdoor_retry - messages.keys():
+        coverage.observations.pop(coverage.fingerprint(m), None)
     # Check earlier clean observations too, including across bounded retry runs.
     fresh = set()
     for group in messages.values():
         for card in group:
+            if card.platform == gd.PROVIDER and card.message in glassdoor_retry:
+                card.glassdoor_recovered = True
             ref = reference(card.url)
             if card.platform == ef.PROVIDER and (number := ef.identifier(card.url)):
                 ref = ef_keys.setdefault(number, ref)
@@ -408,6 +457,14 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
         errors,
         coverage=coverage,
         ef_keys=ef_keys,
+        glassdoor_attempts=(glassdoor_retry & messages.keys())
+        | {
+            m
+            for m, cards in messages.items()
+            if any(c.glassdoor_version for c in cards)
+            or coverage.observations.get(coverage.fingerprint(m))
+            == [gd.PROVIDER, "no_urls"]
+        },
         indeed_attempts=(indeed_retry & messages.keys())
         | {m for m, group in messages.items() if any(c.indeed_version for c in group)},
         ef_attempts=(ef_retry & messages.keys())
@@ -494,6 +551,7 @@ def optional(
             recovered=[Alert(**r) for r in data.get("recovered", [])],
             conflicts=set(data.get("conflicts", [])),
             ef_keys=data.get("ef_keys", {}),
+            glassdoor_attempts=set(data.get("glassdoor_attempts", [])),
             indeed_attempts=set(data.get("indeed_attempts", [])),
             ef_attempts=set(data.get("ef_attempts", [])),
             complete_boards={(s, b) for s, b in data.get("complete_boards", [])},
@@ -525,6 +583,7 @@ if __name__ == "__main__":
                     "conflicts": sorted(result.conflicts),
                     "coverage": asdict(result.coverage),
                     "ef_keys": result.ef_keys,
+                    "glassdoor_attempts": sorted(result.glassdoor_attempts),
                     "indeed_attempts": sorted(result.indeed_attempts),
                     "ef_attempts": sorted(result.ef_attempts),
                     "examined": result.examined,

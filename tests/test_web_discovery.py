@@ -2160,3 +2160,62 @@ def test_indeed_recovery(files, case):
         if case == "enrich":
             assert row["Enrichment confidence"] == "high"
         assert apps.read_bytes() == before
+
+
+def test_glassdoor_protections(files):
+    from gmail_alerts import PARSER, Alert
+    from gmail_discovery import Batch
+    from lead_bank import lead_entry
+    from lead_recovery import partial_lead
+
+    _, apps, path = files
+    cards = [
+        Alert(
+            "mail",
+            "date",
+            "glassdoor",
+            f"https://www.glassdoor.com/partner/jobListing.htm?jobListingId={1000000000000 + i}",
+            JOB.title,
+            c,
+            "Chicago, IL",
+            parser=PARSER,
+            glassdoor_version=1,
+        )
+        for i, c in enumerate(["Submitted", "Archived", "Open", "Open"])
+    ]
+    with closing(sqlite3.connect(apps)) as db, db:
+        db.execute(
+            "update applications set job_url='https://www.glassdoor.com/job-listing/demo?jl=1000000000000'"
+        )
+    with closing(sqlite3.connect(path)) as db, db:
+        archived = partial_lead(
+            replace(cards[1], url="https://example.org/other"), -10, "Review"
+        )
+        archived["Archive reason"] = "Not interested"
+        db.execute("insert into leads values(-10,?,NULL)", (json.dumps(archived),))
+    for attempt in range(2):
+        with patch("gmail_discovery.optional", return_value=Batch({"mail": cards}, 1)):
+            result = scan(files)
+        assert result["gmail_priority"] + result["gmail_review"] == 1 - attempt
+        visible = [
+            (g, r)
+            for g, rows in queues(path, apps).items()
+            for r in rows
+            if r["Job Scout ID"].startswith("-")
+        ]
+        ((group, row),) = visible
+        assert row["Employer"] == "Open"
+        assert all(
+            word in lead_entry(row, group)[0]
+            for word in ("Email", "Limited Information")
+        )
+        with closing(worker.readonly(path)) as db:
+            assert (
+                json.loads(
+                    db.execute("select fields from leads where job_id=-10").fetchone()[
+                        0
+                    ]
+                )
+                == archived
+            )
+            assert db.execute("select count(*) from gmail_postings").fetchone() == (4,)
