@@ -49,6 +49,7 @@ from lead_bank import (
     queues,
     run_discovery,
     save_feedback,
+    search_leads,
     suggested_cv,
     update_lead,
 )
@@ -931,6 +932,18 @@ elif section == "Job Discovery":
                 st.warning(
                     f"{len(leads['Unclassified'])} unclassified leads held outside the active queues."
                 )
+            query = st.text_input(
+                "Search jobs",
+                value="",
+                placeholder="Search by job title, company or location...",
+                key="discovery_search",
+                type="search",
+                live=True,
+                label_visibility="collapsed",
+            )
+            leads = search_leads(leads, query)
+            if query.strip() and not (leads["Priority"] or leads["Review"]):
+                st.write("No matching jobs.")
             for column, group, icon in zip(
                 st.columns(2, gap="medium"),
                 ("Priority", "Review"),

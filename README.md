@@ -51,6 +51,10 @@ keeps it in SQLite. There is no restore button.
 
 ## Job Discovery
 
+Search both active columns by job title, company or location only.
+Every search term must match, even if the terms appear in different fields.
+Clear the search to restore the full ranked lists.
+
 Review **Priority** first, then **Review**. Expand a lead to check concerns,
 follow its link or edit the details and queue. **My Feedback** records a fit
 rating and an optional explanation. Keep employer outcomes in Applications.

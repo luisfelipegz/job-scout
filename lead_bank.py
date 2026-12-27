@@ -554,6 +554,21 @@ def queues(
     return groups
 
 
+def search_leads(groups: dict[str, list[Lead]], query: str) -> dict[str, list[Lead]]:
+    """Filter only the already selected queues without modifying card data or order."""
+    terms = query.casefold().split()
+    if not terms:
+        return groups
+    active = ("Priority", "Review")
+
+    def matches(row: Lead) -> bool:
+        fields = (row.get("Job title"), row.get("Employer"), row.get("Location"))
+        text = " ".join(value for value in fields if value).casefold()
+        return all(term in text for term in terms)
+
+    return {group: [row for row in groups[group] if matches(row)] for group in active}
+
+
 def lead_entry(lead: Lead, group: str) -> tuple[str, str]:
     """Use the application card's escaping, link rendering and location labels."""
     cv = suggested_cv(lead)

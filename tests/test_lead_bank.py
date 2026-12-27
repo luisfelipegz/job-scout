@@ -25,6 +25,7 @@ from lead_bank import (
     lead_entry,
     queues,
     save_feedback,
+    search_leads,
     update_lead,
 )
 
@@ -137,6 +138,7 @@ def test_page(files: tuple[Path, Path, Path]) -> None:
     import_leads(*files)
     st = MagicMock()
     st.session_state = {"section": "Job Discovery"}
+    st.text_input.return_value = ""
     st.button.return_value = False
     st.columns.return_value = MagicMock(), MagicMock()
     with (
@@ -241,11 +243,12 @@ def test_edit_dialog(files: tuple[Path, Path, Path], action: str) -> None:
     before = path.read_bytes()
     st = MagicMock()
     st.session_state = {"section": "Job Discovery"}
+    st.text_input.return_value = ""
     st.dialog.return_value = lambda fn: fn
     st.columns.return_value = MagicMock(), MagicMock()
     st.button.side_effect = lambda label, **kw: kw.get("key") == "edit_lead_1"
     st.form_submit_button.side_effect = lambda label, **kw: label == action
-    st.text_input.side_effect = lambda label, value: value
+    st.text_input.side_effect = lambda label, value, **kw: value
     st.text_area.side_effect = lambda label, value, height: (
         "Correction" if label == "Notes" else value
     )
@@ -260,7 +263,7 @@ def test_edit_dialog(files: tuple[Path, Path, Path], action: str) -> None:
         runpy.run_path(str(Path(__file__).parents[1] / "app.py"))
     st.rerun.assert_called_once()
     assert (
-        st.text_input.call_count == 4
+        st.text_input.call_count == 5
         and st.text_area.call_count == 2
         and st.selectbox.call_count == 2
     )
@@ -321,6 +324,7 @@ def test_feedback_dialog(files: tuple[Path, Path, Path], action: str) -> None:
     before = path.read_bytes()
     st = MagicMock()
     st.session_state = {"section": "Job Discovery"}
+    st.text_input.return_value = ""
     st.dialog.return_value = lambda fn: fn
     st.columns.return_value = MagicMock(), MagicMock()
     st.button.side_effect = lambda label, **kw: kw.get("key") == "edit_feedback_2"
@@ -410,6 +414,7 @@ def test_archive_dialog(files: tuple[Path, Path, Path], action: str) -> None:
     before = path.read_bytes()
     st = MagicMock()
     st.session_state = {"section": "Job Discovery"}
+    st.text_input.return_value = ""
     st.dialog.return_value = lambda fn: fn
     st.columns.return_value = MagicMock(), MagicMock()
     st.button.side_effect = lambda label, **kw: kw.get("key") == "archive_lead_1"
@@ -436,6 +441,7 @@ def test_archive_dialog(files: tuple[Path, Path, Path], action: str) -> None:
 def test_retraining_requires_separate_activation(ready: bool) -> None:
     st = MagicMock()
     st.session_state = {"section": "Job Discovery"}
+    st.text_input.return_value = ""
     st.columns.return_value = MagicMock(), MagicMock()
     st.button.side_effect = lambda label, **kw: kw.get("key") == "retrain_network"
     metric = {"n": 40, "balanced_accuracy": 0.4, "macro_f1": 0.4}
@@ -512,6 +518,7 @@ def test_apply_dialog(
     before = (apps.read_bytes(), leads.read_bytes())
     st = MagicMock()
     st.session_state = {"section": "Job Discovery"}
+    st.text_input.return_value = ""
     st.dialog.return_value = lambda fn: fn
     st.button.side_effect = lambda label, **kw: kw.get("key") == "apply_lead_-1"
     st.columns.return_value = MagicMock(), MagicMock()
@@ -531,9 +538,11 @@ def test_apply_dialog(
         patch("application_bank.DATABASE", apps),
     ):
         runpy.run_path(str(Path(__file__).parents[1] / "app.py"))
-    assert [c.kwargs["value"] for c in st.text_input.call_args_list] == [
-        selected[k] for k in ("Employer", "Job title", "Location", "Application URL")
-    ]
+    assert [
+        c.kwargs["value"]
+        for c in st.text_input.call_args_list
+        if c.args[0] != "Search jobs"
+    ] == [selected[k] for k in ("Employer", "Job title", "Location", "Application URL")]
     assert st.selectbox.call_args_list[0].kwargs["index"] == 1
     st.warning.assert_called_once()
     assert st.radio.call_args.kwargs["index"] is None
@@ -683,3 +692,83 @@ def test_incomplete_names_and_archives_are_independent(tmp_path):
             }
             db.execute("INSERT INTO leads VALUES(?,?,NULL)", (i, json.dumps(row)))
     assert [r["Job Scout ID"] for r in queues(path)["Priority"]] == ["1", "2", "3"]
+
+
+def test_search_active_leads() -> None:
+    first = lead(-2, "High priority")
+    second = lead(3, "High priority") | {"Employer": "Other"}
+    third = lead(-1, "Worth reviewing") | {
+        "Job title": "Engineer",
+        "Location": "Boston",
+    }
+    groups = {
+        "Priority": [first, second],
+        "Review": [third, {}],
+        "Unclassified": [lead(7, "Unknown")],
+    }
+    for query in ["", "  \t "]:
+        assert search_leads(groups, query) == groups
+    for query, priority, review in [
+        ("  EXamP ", [first], [third]),
+        ("cient", [first, second], []),
+        ("bost", [], [third]),
+        ("CHIC   oth sci", [second], []),
+        ("example chicago sci", [first], []),
+        ("chicago engineer", [], []),
+        ("personal note", [], []),
+    ]:
+        assert search_leads(groups, query) == {"Priority": priority, "Review": review}
+    assert search_leads(groups, "")["Review"] == [third, {}]
+    assert search_leads(groups, "")["Priority"] == [first, second]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["Original description", "Qualification check", "Skills", "Notes", FEEDBACK],
+)
+def test_search_excludes_metadata(field: str) -> None:
+    hidden = lead(-1, "High priority") | {field: "Quantitative analysis"}
+    visible = lead(2, "Worth reviewing") | {"Job title": "Quantitative Analyst"}
+    with patch("sqlite3.connect", side_effect=AssertionError):
+        assert search_leads(
+            {"Priority": [hidden], "Review": [visible]}, "quantitative"
+        ) == {"Priority": [], "Review": [visible]}
+
+
+@pytest.mark.parametrize(
+    "query,counts", [("Boston", (0, 1)), ("nowhere", (0, 0)), ("", (1, 1))]
+)
+def test_discovery_search_rendering(query, counts, tmp_path):
+    st = MagicMock()
+    st.session_state = {"section": "Job Discovery"}
+    st.button.return_value = False
+    st.columns.return_value = MagicMock(), MagicMock()
+    st.text_input.return_value = query
+    groups = {
+        "Priority": [lead(-1, "High priority")],
+        "Review": [lead(-2, "Worth reviewing") | {"Location": "Boston"}],
+        "Unclassified": [],
+    }
+    with (
+        patch.dict(sys.modules, {"streamlit": st}),
+        patch("lead_bank.LEADS", tmp_path / "web/leads.sqlite3"),
+        patch("lead_bank.queues", return_value=groups),
+        patch("lead_bank.run_discovery", side_effect=AssertionError),
+        patch("lead_bank.model_action", side_effect=AssertionError),
+        patch("gmail_auth.connected", return_value=False),
+        patch("sqlite3.connect", side_effect=AssertionError),
+    ):
+        runpy.run_path(str(Path(__file__).parents[1] / "app.py"))
+    st.text_input.assert_called_once()
+    assert (
+        st.text_input.call_args.kwargs["placeholder"]
+        == "Search by job title, company or location..."
+    )
+    assert st.expander.call_count == sum(counts)
+    for bucket, n in zip(("Priority", "Review"), counts, strict=True):
+        assert any(
+            c.args[0].endswith(f"{bucket} ({n})") for c in st.subheader.call_args_list
+        )
+    assert any(c.args == ("No matching jobs.",) for c in st.write.call_args_list) == (
+        not sum(counts)
+    )
