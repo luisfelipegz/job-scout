@@ -5,6 +5,7 @@ import json
 import sqlite3
 import subprocess
 from contextlib import closing
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,13 +19,14 @@ from application_bank import (
     display,
     insert_application,
     plain,
+    visible_applications,
 )
 
 if TYPE_CHECKING:
-    from job_scout.posting_identity import urls
+    from job_scout.posting_identity import role, urls
 else:
     # Streamlit runs from the checkout without installing the Legacy package.
-    from src.job_scout.posting_identity import urls
+    from src.job_scout.posting_identity import role, urls
 
 LEADS = DATABASE.with_name("leads.sqlite3")
 Lead = dict[str, str]
@@ -100,20 +102,142 @@ def is_archived(lead: Lead) -> bool:
     )
 
 
-def lead_overview(path: Path) -> list[tuple[str, str, str]]:
-    """Return one bucket, employer and raw location per stored lead."""
-    rows = []
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        for raw, ref in db.execute("SELECT fields,application_ref FROM leads"):
-            lead = _values(json.loads(raw))
-            if is_archived(lead):
-                bucket = "Archived"
-            elif ref:
-                bucket = "Other"
-            else:
-                bucket = lead_group(lead) or "Other"
-            rows.append((bucket, lead["Employer"], lead["Location"]))
+@dataclass
+class Submissions:
+    links: set[str] = field(default_factory=set)
+    roles: set[tuple[str, str]] = field(default_factory=set)
+
+    @classmethod
+    def load(cls, path: Path) -> "Submissions":
+        index = cls()
+        for company, title, _, links, day, _, stage in visible_applications(
+            path.resolve()
+        ).values():
+            if stage.strip().casefold() in {
+                "draft",
+                "planned",
+                "not submitted",
+                "not applied",
+            } or not (day or stage.strip()):
+                continue
+            index.links.update(urls(links))
+            if pair := role(company, title):
+                index.roles.add(pair)
+        return index
+
+    def matches(self, company: str, title: str, keys: set[str]) -> bool:
+        return bool(keys & self.links) or role(company, title) in self.roles
+
+
+def _history(path: Path, applications: Path | None) -> Submissions:
+    # Isolated lead-only snapshots must never fall back to the user's live history.
+    sibling = path.with_name(DATABASE.name)
+    if applications is None and path != LEADS and not sibling.exists():
+        return Submissions()
+    return Submissions.load(applications or sibling)
+
+
+def _observations(db: sqlite3.Connection) -> dict[str, set[tuple[str, str]]]:
+    """Only compare complete identities. A later parser can contradict an old card."""
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='gmail_postings'"
+    ).fetchone():
+        return {}
+    return {
+        key: {
+            pair
+            for c in json.loads(raw).values()
+            if (pair := role(c.get("employer", ""), c.get("title", "")))
+        }
+        for key, raw in db.execute("SELECT posting_key,evidence FROM gmail_postings")
+    }
+
+
+def _disputed(
+    row: Lead, keys: set[str], observations: dict[str, set[tuple[str, str]]]
+) -> bool:
+    if row.get("Evaluation") != "preliminary" or not row.get("Alert defaults"):
+        return False
+    original = json.loads(row["Alert defaults"])
+    pair = role(row["Employer"], row["Job title"])
+    # Respect manually corrected identities.
+    return bool(
+        pair
+        and pair == role(*original[:2])
+        and any(observations.get(k, set()) - {pair} for k in keys)
+    )
+
+
+def _strength(row: Lead) -> tuple[bool, bool, bool, bool]:
+    body = row.get("Original description", "")
+    verified = bool(body) and hashlib.sha256(body.encode()).hexdigest() == row.get(
+        "Description SHA-256"
+    )
+    return (
+        verified,
+        row.get("Evaluation") != "preliminary",
+        bool(row.get("Web queue")),
+        bool(row.get("Fit rating")),
+    )
+
+
+def selection(db: sqlite3.Connection, history: Submissions) -> list[tuple[str, Lead]]:
+    """Project visible roles without merging or rewriting any underlying records."""
+    observations = _observations(db)
+    rows: list[tuple[str, Lead]] = []
+    winners: dict[tuple[str, str], int] = {}
+    for raw, ref in db.execute(
+        "SELECT fields,application_ref FROM leads ORDER BY rowid"
+    ):
+        row = _values(json.loads(raw))
+        group = (
+            "Archived"
+            if is_archived(row)
+            else "Other"
+            if ref
+            else lead_group(row) or "Other"
+        )
+        if group in ("Priority", "Review"):
+            company, title = row["Employer"], row.get("Job title", "")
+            keys = urls(row.get("Application URL", "")) | set(
+                json.loads(row.get("Source keys") or "[]")
+            )
+            if history.matches(company, title, keys) or _disputed(
+                row, keys, observations
+            ):
+                group = "Other"
+            elif pair := role(company, title):
+                if pair in winners:
+                    i = winners[pair]
+                    _, prior = rows[i]
+                    sources = set(
+                        prior.get(
+                            "_display_sources", prior.get("Discovery sources", "")
+                        ).split()
+                    ) | set(row.get("Discovery sources", "").split())
+                    if _strength(row) > _strength(prior):
+                        rows[i] = ("Other", prior)
+                        winners[pair] = len(rows)
+                        winner = row
+                    else:
+                        group = "Other"
+                        winner = prior
+                    winner["_display_sources"] = " ".join(sorted(sources))
+                else:
+                    winners[pair] = len(rows)
+        rows.append((group, row))
     return rows
+
+
+def lead_overview(
+    path: Path, applications: Path | None = None
+) -> list[tuple[str, str, str]]:
+    history = _history(path, applications)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return [
+            (group, row["Employer"], row["Location"])
+            for group, row in selection(db, history)
+        ]
 
 
 def lead_group(lead: Lead) -> str | None:
@@ -294,7 +418,9 @@ def apply_lead(
         if not row or row[1] or lead_group(original) not in ("Priority", "Review"):
             raise ValueError("Lead unavailable or already linked to an application.")
         stored = json.loads(row[0])
-        if _values(stored) != original:
+        if _values(stored) != {
+            k: v for k, v in original.items() if k != "_display_sources"
+        }:
             raise ValueError("This lead has changed. Reopen it before saving.")
         keys = _posting_keys(original) | urls(url)
         if any(
@@ -335,7 +461,9 @@ def _save_fields(path: Path, original: Lead, changes: Lead) -> bool:
         if not row or row[1] or lead_group(original) not in ("Priority", "Review"):
             raise ValueError("This lead is no longer available for editing.")
         stored = json.loads(row[0])
-        if _values(stored) != original:
+        if _values(stored) != {
+            k: v for k, v in original.items() if k != "_display_sources"
+        }:
             raise ValueError("This lead has changed. Reopen it before saving.")
         updates = {k: v for k, v in changes.items() if v != original.get(k, "")}
         if not updates:
@@ -378,7 +506,9 @@ def hybrid_order(rows: list[Lead], scores: dict[str, float]) -> None:
         rows[i] = row
 
 
-def queues(path: Path = LEADS) -> dict[str, list[Lead]]:
+def queues(
+    path: Path = LEADS, applications: Path | None = None
+) -> dict[str, list[Lead]]:
     """Use the ranked application queue; never fall back to an older score bucket."""
     groups: dict[str, list[Lead]] = {"Priority": [], "Review": [], "Unclassified": []}
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -387,15 +517,9 @@ def queues(path: Path = LEADS) -> dict[str, list[Lead]]:
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_order'"
         ).fetchone():
             scores = dict(db.execute("SELECT identity,hybrid FROM web_order"))
-        for data, ref in db.execute(
-            "SELECT fields,application_ref FROM leads ORDER BY job_id"
-        ):
-            # Sheets returns null for some blank cells. Keep the snapshot verbatim.
-            lead = _values(json.loads(data))
-            group = lead_group(lead)
-            if ref or group is None:
-                continue
-            groups[group].append(lead)
+        for group, lead in selection(db, _history(path, applications)):
+            if group in groups:
+                groups[group].append(lead)
     for rows in groups.values():
         rows.sort(
             key=lambda row: (
@@ -403,11 +527,13 @@ def queues(path: Path = LEADS) -> dict[str, list[Lead]]:
             )
         )
         # Historical rolling ranks break ties. Never overwrite the saved ranks.
-        if rows and all(
-            r.get("Application priority") and r.get("Technical fit") for r in rows
+        limited = [r for r in rows if r.get("Evaluation") == "preliminary"]
+        full = [r for r in rows if r.get("Evaluation") != "preliminary"]
+        if full and all(
+            r.get("Application priority") and r.get("Technical fit") for r in full
         ):
             try:
-                rows.sort(
+                full.sort(
                     key=lambda r: (
                         -float(r["Application priority"]),
                         -float(r["Technical fit"]),
@@ -415,6 +541,7 @@ def queues(path: Path = LEADS) -> dict[str, list[Lead]]:
                 )
             except ValueError:
                 pass  # Unscored snapshots retain their original ordering.
+        rows[:] = full + limited
         if scores and rows is not groups["Unclassified"]:
             hybrid_order(rows, scores)
     return groups
@@ -439,6 +566,14 @@ def lead_entry(lead: Lead, group: str) -> tuple[str, str]:
     badge = (
         ":green-badge[★ Priority]" if group == "Priority" else ":blue-badge[◇ Review]"
     )
+    for source in ("Website", "Email"):
+        if (
+            source
+            in lead.get("_display_sources", lead.get("Discovery sources", "")).split()
+        ):
+            badge += f" :gray-badge[{source}]"
+    if lead.get("Evaluation") == "preliminary":
+        badge += " :orange-badge[Limited Information]"
     details = {
         "Position": position,
         "Company": company,
@@ -478,6 +613,15 @@ def run_discovery() -> str:
         f"Examined {result['examined']} jobs · Added {priority + review} "
         f"({priority} Priority, {review} Review) · Already known: {result['known']}"
     )
+    if "gmail_examined" in result:
+        message = message.replace(" jobs ·", " employer-feed postings ·", 1)
+        message += (
+            f" · Gmail: {result['gmail_examined']} checked, {result['gmail_extracted']} extracted, "
+            f"{result['gmail_duplicates']} duplicates, {result['gmail_enriched']} enriched, "
+            f"{result['gmail_preliminary']} preliminary, added {result['gmail_priority']} Priority / "
+            f"{result['gmail_review']} Review, {result['gmail_unusable']} unusable, "
+            f"{result.get('gmail_conflicts', 0)} conflicts, {result['gmail_errors']} errors"
+        )
     if "neural" in result:
         message += f" · New leads scored: {result['neural']} · Neural fallbacks: {result['fallbacks']}"
         message += f" · Existing leads scored: {result['existing_scored']} · Existing fallbacks: {result['existing_fallbacks']}"

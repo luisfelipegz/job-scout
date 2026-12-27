@@ -33,12 +33,22 @@ JOB = JobPosting(
     "New York, NY, USA",
     "PhD. Research in machine learning, optimization, data analysis. Python, SQL, NumPy and PyTorch. Early career.",
 )
-SECOND = replace(JOB, job_id="two", url="https://example.org/two", location=None)
+SECOND = replace(
+    JOB,
+    title=JOB.title + " - Simulation",
+    job_id="two",
+    url="https://example.org/two",
+    location=None,
+)
 
 
 @pytest.fixture
 def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
-    monkeypatch.setattr(worker, "BOARDS", (("lever", "example"),))
+    boards = tmp_path / "web_boards.toml"
+    boards.write_text(
+        '[[companies]]\nname="Acme"\nprovider="lever"\nboard_id="example"'
+    )
+    monkeypatch.setattr(worker, "BOARD_FILE", boards)
     legacy, apps, leads = (
         tmp_path / f"{k}.sqlite3" for k in ("legacy", "apps", "leads")
     )
@@ -138,7 +148,13 @@ def test_live_path_offline(files: tuple[Path, Path, Path]) -> None:
     assert scan(files, JOB, SECOND)["known"] == 2
     assert not queues(leads)["Priority"]
     with closing(sqlite3.connect(leads)) as db:
-        assert db.execute("SELECT * FROM leads WHERE job_id>0").fetchall() == old
+        for prior, after in zip(
+            old, db.execute("SELECT * FROM leads WHERE job_id>0"), strict=True
+        ):
+            assert prior[0] == after[0] and prior[2] == after[2]
+            assert json.loads(after[1]) == json.loads(prior[1]) | {
+                "Discovery sources": "Website"
+            }
         assert db.execute("SELECT count(*) FROM leads").fetchone() == (6,)
     assert before == (legacy.read_bytes(), apps.read_bytes())
 
@@ -336,6 +352,7 @@ def test_shadow_batch(files: tuple[Path, Path, Path], tmp_path: Path) -> None:
         replace(
             JOB,
             job_id=str(20 + i),
+            title=f"{JOB.title} {i}",
             url=f"https://example.org/{20 + i}",
             description=body + filler,
             location=JOB.location if i != 1 else None,
@@ -446,7 +463,7 @@ def test_applied_identity_and_ineligible(files: tuple[Path, Path, Path]) -> None
             (JOB.company, JOB.title, JOB.url),
         )
     before = files[1].read_bytes()
-    other = replace(SECOND, requisition_id="R2")
+    other = replace(SECOND, title=JOB.title, requisition_id="R2")
     blocked = replace(
         JOB,
         job_id="blocked",
@@ -454,9 +471,9 @@ def test_applied_identity_and_ineligible(files: tuple[Path, Path, Path]) -> None
         description=f"{JOB.description} We do not offer visa sponsorship.",
     )
     result = scan(files, JOB, other, blocked)
-    assert result["known"] == 1
-    assert result["priority"] == 0 and result["review"] == 1
-    assert queues(files[2])["Review"][0]["Source job ID"] == "two"
+    assert result["known"] == 3
+    assert result["priority"] == result["review"] == 0
+    assert not queues(files[2])["Priority"]
     assert files[1].read_bytes() == before
 
 
@@ -468,6 +485,7 @@ def test_hybrid_slots_and_existing_overrides(files: tuple[Path, Path, Path]) -> 
         replace(
             JOB,
             job_id=str(i),
+            title=f"{JOB.title} {i}",
             url=f"https://example.org/job{i}",
             description=f"{JOB.description} Example {i}.",
         )
@@ -601,15 +619,765 @@ def test_history_and_archive_identity(files: tuple[Path, Path, Path]) -> None:
     second = replace(SECOND, requisition_id="R2")
     with patch("web_shadow.batch", side_effect=lambda _, posts: ["{}"] * len(posts)):
         result = scan(files, JOB, archived, first, second)
-    assert result["known"] == 2
+    assert result["known"] == 3
     with closing(sqlite3.connect(files[2])) as db:
         assert {
             json.loads(raw)["Source requisition ID"]
             for (raw,) in db.execute("SELECT fields FROM leads WHERE job_id < 0")
-        } == {"R1", "R2"}
+        } == {"R2"}
         assert (
             json.loads(
                 db.execute("SELECT fields FROM leads WHERE job_id=4").fetchone()[0]
             )["Archive reason"]
             == "Other"
         )
+
+
+def test_web_board_registry(files: tuple[Path, Path, Path]) -> None:
+    """Only the intersection may run. No local-only or focused feeds."""
+    worker.BOARD_FILE.write_text(
+        "".join(
+            f'[[companies]]\nname="Label"\nprovider="lever"\nboard_id="{key}"\n'
+            for key in ("example", "restricted", "focused", "missing", "disabled")
+        )
+        + "enabled=false\n"
+    )
+    companies = [COMPANY] + [
+        Company(key, key, "lever", focused=key == "focused")
+        for key in ("restricted", "focused", "disabled", "extra")
+    ]
+    with closing(sqlite3.connect(files[0])) as db, db:
+        db.executemany(
+            "INSERT INTO sources VALUES('lever',?,'active','public',?,'public_board')",
+            [
+                (c.board_id, "blocked" if c.board_id == "restricted" else "")
+                for c in companies[1:]
+            ],
+        )
+    with patch.object(worker, "retrieve", return_value=[]) as fetch:
+        result = worker.discover(*files, companies, MagicMock())
+    fetch.assert_called_once_with([COMPANY])
+    assert result["errors"] == [
+        f"{key} unavailable or restricted"
+        for key in ("restricted", "focused", "missing")
+    ]
+
+
+def test_expanded_feeds(
+    files: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the real scheduler with synthetic responses and no network."""
+    import httpx
+
+    from job_scout.providers import PROVIDERS
+
+    monkeypatch.setattr(worker, "BOARD_FILE", ROOT / "web_boards.toml")
+    companies = worker.load_companies(worker.BOARD_FILE)
+    keys = {(c.provider, c.board_id) for c in companies}
+    assert len(keys) == len(companies) == 24
+    assert {
+        ("greenhouse", "towerresearchcapital"),
+        ("lever", "rigetti"),
+        ("ashby", "oratomic"),
+        ("smartrecruiters", "WesternDigital"),
+    } <= keys
+    with closing(sqlite3.connect(files[0])) as db, db:
+        db.executemany(
+            "INSERT INTO sources VALUES(?,?,'active','public','','public_board')",
+            sorted(keys),
+        )
+    settings = daily.load_settings(
+        argparse.Namespace(
+            profile=ROOT / "examples/profile.example.toml",
+            search=ROOT / "examples/search.example.toml",
+            priority=None,
+        )
+    )
+
+    def feed(c: Company, client: httpx.Client) -> FetchResult:
+        if c.board_id == "drweng":
+            raise httpx.ReadTimeout("mock timeout")
+        if c.board_id == "BoschGroup":
+            client.event_hooks["response"][0](
+                httpx.Response(429, headers={"Retry-After": "120"})
+            )
+            return FetchResult((), "failed", 0, 0, ("rate limited",))
+        job = replace(
+            JOB,
+            source=c.provider,
+            board_id=c.board_id,
+            company=c.name,
+            url=f"https://example.org/{c.board_id}/one",
+            requisition_id="R1",
+        )
+        rows = [job]
+        if c.board_id == "rigetti":
+            rows.extend(
+                [
+                    job,
+                    replace(
+                        job,
+                        job_id="two",
+                        title=JOB.title + " - Simulation",
+                        requisition_id="R2",
+                        url=job.url + "-2",
+                        location=None,
+                    ),
+                    replace(
+                        job,
+                        job_id="blocked",
+                        requisition_id="R3",
+                        url=job.url + "-3",
+                        description=f"{job.description} We do not offer visa sponsorship.",
+                    ),
+                ]
+            )
+        return FetchResult(tuple(rows), "complete", len(rows), 0)
+
+    for provider in PROVIDERS:
+        monkeypatch.setitem(PROVIDERS, provider, feed)
+    with patch.object(
+        httpx.Client, "send", side_effect=AssertionError("No network")
+    ) as send:
+        result = worker.discover(*files, companies, settings)
+        assert result["priority"] == 22 and result["review"] == 1
+        assert result["fallbacks"] == 23 and result["known"] == 1
+        assert len(result["errors"]) == 2
+        saved = files[2].read_bytes()
+        again = worker.discover(*files, companies, settings)
+        assert again["known"] == 24 and again["priority"] == again["review"] == 0
+        assert saved == files[2].read_bytes()
+        send.assert_not_called()
+    with closing(sqlite3.connect(files[2])) as db:
+        inserted = [
+            json.loads(raw)
+            for (raw,) in db.execute("SELECT fields FROM leads WHERE job_id<0")
+        ]
+    assert {(r["Source"], r["Source board ID"]) for r in inserted} == keys - {
+        ("greenhouse", "drweng"),
+        ("smartrecruiters", "BoschGroup"),
+    }
+    assert all(r["Original description"] == JOB.description for r in inserted)
+    assert {
+        r["Source requisition ID"]
+        for r in inserted
+        if r["Source board ID"] == "rigetti"
+    } == {"R1", "R2"}
+
+
+def test_gmail_pipeline(files: tuple[Path, Path, Path]) -> None:
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch, collect
+
+    legacy, apps, leads = files
+    first = Alert("m1", "2026-01-01", "linkedin", "https://jobs.lever.co/example/one")
+    overlap = replace(first, message="m2")
+    incomplete = replace(first, url="https://www.linkedin.com/jobs/view/123")
+    extra = replace(
+        JOB,
+        board_id="other",
+        job_id="other-id",
+        title=JOB.title + " - Simulation",
+        url="https://jobs.lever.co/other/other-id",
+        location=None,
+    )
+    link = replace(first, url=extra.url)
+    messages = {"m1": [first, incomplete, link], "m2": [overlap]}
+    other = Company("Example", "other", "lever")
+    feed = FetchResult(
+        (
+            extra,
+            replace(extra, job_id="unrelated", url="https://example.org/unrelated"),
+        ),
+        "complete",
+        2,
+        0,
+    )
+    with (
+        patch("gmail_discovery.scan", return_value=(messages, 2, 0)),
+        patch("gmail_discovery.retrieve", return_value=[(other, feed)]) as retrieve,
+    ):
+        batch = collect(legacy.parent, leads, [other, COMPANY])
+        assert batch.extra == [extra]
+        assert len(retrieve.call_args.args[0]) == 2
+    old = apps.read_bytes(), legacy.read_bytes()
+    with patch("gmail_discovery.optional", return_value=batch):
+        summary = scan(files, JOB)
+    assert summary["priority"] == 1 and summary["review"] == 1
+    assert summary["gmail_incomplete"] == 1 and summary["gmail_duplicates"] == 2
+    assert summary["fallbacks"] == 2
+    original = queues(leads)["Priority"][0]
+    assert {r["message"] for r in json.loads(original["Gmail alerts"])} == {"m1", "m2"}
+    assert (
+        original["Original description"] == JOB.description and original["Eligibility"]
+    )
+    with closing(sqlite3.connect(leads)) as db:
+        assert db.execute("SELECT count(*) FROM gmail_messages").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM gmail_postings").fetchone() == (3,)
+        assert db.execute("SELECT count(*) FROM leads").fetchone() == (6,)
+        assert db.execute(
+            "SELECT count(*) FROM gmail_postings WHERE outcome LIKE 'Incomplete%'"
+        ).fetchone() == (1,)
+    with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as check:
+        collect(legacy.parent, leads, [])
+        check.assert_called_once_with(legacy.parent, {"m1", "m2"})
+    save_feedback(leads, original, RATINGS[1], "unchanged")
+    archive_lead(leads, queues(leads)["Priority"][0], "Other")
+    again = Batch({"m3": [replace(first, message="m3")]}, 1)
+    with patch("gmail_discovery.optional", return_value=again):
+        assert scan(files, JOB)["known"] == 1
+    assert not queues(leads)["Priority"]
+    assert (apps.read_bytes(), legacy.read_bytes()) == old
+    with closing(sqlite3.connect(leads)) as db:
+        assert (
+            "unchanged"
+            in db.execute("SELECT fields FROM leads WHERE job_id=-1").fetchone()[0]
+        )
+
+
+def test_gmail_failure_isolation(files: tuple[Path, Path, Path]) -> None:
+    import subprocess
+
+    with (
+        patch("gmail_auth.connected", return_value=True),
+        patch(
+            "gmail_discovery.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("gmail", 30),
+        ),
+    ):
+        result = scan(files, JOB)
+    assert result["priority"] == 1 and result["gmail_errors"] == 1
+    assert "timed out" in str(result["errors"])
+
+
+def test_gmail_savepoint_failure(files: tuple[Path, Path, Path]) -> None:
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute("CREATE TABLE gmail_messages(message_id TEXT PRIMARY KEY)")
+        db.execute(
+            "CREATE TRIGGER failure BEFORE INSERT ON gmail_messages BEGIN SELECT RAISE(ABORT,'test'); END"
+        )
+    card = Alert(
+        "m1", "2026-01-01", "linkedin", "https://www.linkedin.com/jobs/view/1234"
+    )
+    with patch("gmail_discovery.optional", return_value=Batch({"m1": [card]}, 1)):
+        result = scan(files, JOB)
+    assert result["priority"] == 1 and result["gmail_errors"] == 1
+    with closing(sqlite3.connect(files[2])) as db:
+        assert not db.execute("SELECT * FROM gmail_messages").fetchall()
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='gmail_postings'"
+        ).fetchall()
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_gmail_subprocess_registry(files: tuple[Path, Path, Path]) -> None:
+    import subprocess
+    import time
+
+    from gmail_discovery import optional
+
+    legacy, _apps, leads = files
+    with closing(sqlite3.connect(legacy)) as db, db:
+        db.execute("ALTER TABLE sources ADD COLUMN verified_at TEXT")
+        db.execute("ALTER TABLE sources ADD COLUMN careers_url TEXT")
+        db.execute(
+            "UPDATE sources SET verified_at='2026',careers_url='https://example.org'"
+        )
+    with patch("gmail_discovery.subprocess.run") as run:
+        assert optional(legacy, leads, [COMPANY], time.monotonic()) is None
+        run.assert_not_called()
+        with patch("gmail_auth.connected", return_value=True):
+            run.return_value = subprocess.CompletedProcess(
+                [],
+                0,
+                json.dumps({"messages": {}, "examined": 0, "errors": 0, "extra": []}),
+            )
+            batch = optional(
+                legacy,
+                leads,
+                [COMPANY, Company("Unverified", "other")],
+                time.monotonic(),
+            )
+            assert batch is not None and not batch.errors
+            assert json.loads(run.call_args.kwargs["input"])[2] == [
+                ["Acme", "example", "lever"]
+            ]
+
+
+@pytest.mark.parametrize(
+    "title,location,snippet,expected",
+    [
+        ("Quantitative Researcher", "", "", "Review"),
+        ("Semiconductor Test Engineer", "", "", "Review"),
+        ("Research Scientist", "", "", "Review"),
+        ("Physics Research Scientist", "", "", "Review"),
+        ("Data Scientist", "New York, NY", "Early career", "Priority"),
+        ("Machine Learning Engineer", "New York, NY", "US citizenship required", None),
+        ("Cashier", "New York, NY", "", None),
+        ("Director of Sales", "New York, NY", "", None),
+        ("Data Scientist", "Toronto, Canada", "", None),
+        ("Senior Data Scientist", "Chicago, IL", "", "Review"),
+        (
+            "Research Scientist",
+            "Chicago, IL",
+            "Must have 15 years of industry experience",
+            None,
+        ),
+    ],
+)
+def test_preliminary_screen(
+    title: str, location: str, snippet: str, expected: str | None
+) -> None:
+    from gmail_alerts import Alert
+    from job_scout.expansion.options import Access
+    from lead_recovery import preliminary
+
+    settings = replace(
+        daily.load_settings(
+            argparse.Namespace(
+                profile=ROOT / "examples/profile.example.toml",
+                search=ROOT / "examples/search.example.toml",
+                priority=None,
+            )
+        ),
+        access=Access(citizen=False),
+    )
+    assert (
+        preliminary(
+            Alert(
+                "msg",
+                "date",
+                "linkedin",
+                JOB.url,
+                title,
+                location=location,
+                snippet=snippet,
+            ),
+            settings,
+        )
+        == expected
+    )
+
+
+def test_preliminary_progression(files: tuple[Path, Path, Path]) -> None:
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+    from lead_bank import lead_entry, update_lead
+
+    lead_db = files[2]
+    card = Alert(
+        "msg",
+        "date",
+        "linkedin",
+        "https://jobs.lever.co/example/one",
+        "Research Scientist",
+    )
+
+    def batch() -> Batch:
+        return Batch({"msg": [card]}, 1)
+
+    with (
+        patch("gmail_discovery.optional", return_value=batch()),
+        patch.object(worker.web_shadow, "batch", return_value=[]) as infer,
+    ):
+        summary = scan(files)
+        assert not infer.call_args.args[1]
+    assert summary["gmail_review"] == 1 and summary["gmail_preliminary"] == 1
+    original = queues(lead_db)["Review"][-1]
+    label = lead_entry(original, "Review")[0]
+    assert (
+        "Email" in label and "Website" not in label and "Limited Information" in label
+    )
+    assert (
+        not original["Technical fit"]
+        and "Neural shadow" not in original
+        and "Original description" not in original
+    )
+    with patch("gmail_discovery.optional", return_value=batch()):
+        assert not scan(files)["review"]
+    save_feedback(lead_db, original, RATINGS[0], "keep")
+    update_lead(
+        lead_db,
+        queues(lead_db)["Review"][-1],
+        company="Edited",
+        position="Edited role",
+        location="NY",
+        url=original["Application URL"],
+        cv="ML",
+        group="Priority",
+        notes="keep notes",
+        concerns="Manual",
+    )
+    with patch("gmail_discovery.optional", return_value=batch()):
+        summary = scan(files, replace(SECOND, job_id="one"))
+    assert (
+        summary["gmail_enriched"] == 1
+        and not summary["priority"]
+        and not summary["review"]
+    )
+    full = queues(lead_db)["Priority"][0]
+    assert (
+        full["Job Scout ID"] == original["Job Scout ID"]
+        and full["Original description"] == JOB.description
+    )
+    assert (
+        full["Web queue"] == "Priority"
+        and full["Notes"] == "keep notes"
+        and full["Qualification check"] == "Manual"
+    )
+    assert full["Employer"] == "Edited" and full["Fit rating"] == RATINGS[0]
+    label = lead_entry(full, "Priority")[0]
+    assert (
+        "Website" in label and "Email" in label and "Limited Information" not in label
+    )
+    assert scan(files, JOB)["known"] == 1
+
+
+def test_email_only_upgrade_and_cross_source(files: tuple[Path, Path, Path]) -> None:
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+    from lead_bank import lead_entry
+
+    card = Alert(
+        "a", "date", "linkedin", "https://jobs.lever.co/example/one", JOB.title
+    )
+    with patch(
+        "gmail_discovery.optional", return_value=Batch({"a": [card]}, 1, extra=[JOB])
+    ):
+        assert scan(files)["gmail_priority"] == 1
+    lead = queues(files[2])["Priority"][0]
+    assert (
+        lead["Discovery sources"] == "Email"
+        and "Limited Information" not in lead_entry(lead, "Priority")[0]
+    )
+    assert scan(files, JOB)["known"] == 1
+    both = queues(files[2])["Priority"][0]
+    assert both == lead | {"Discovery sources": "Website Email"}
+    assert scan(files, JOB)["known"] == 1
+
+
+def test_recover_once(files: tuple[Path, Path, Path]) -> None:
+    from dataclasses import asdict
+
+    from gmail_alerts import Alert
+    from gmail_discovery import collect
+
+    dbpath = files[2]
+    url = "https://www.linkedin.com/jobs/view/123"
+    card = Alert("abc", "date", "linkedin", url)
+    with closing(sqlite3.connect(dbpath)) as db, db:
+        db.executescript("""CREATE TABLE gmail_messages(message_id TEXT PRIMARY KEY);
+        INSERT INTO gmail_messages VALUES('abc');
+        CREATE TABLE gmail_postings(posting_key TEXT PRIMARY KEY,evidence TEXT,outcome TEXT);""")
+        db.execute(
+            "INSERT INTO gmail_postings VALUES(?,?,?)",
+            (
+                worker.storage.canonical(url),
+                json.dumps({"abc": asdict(card)}),
+                "Incomplete: no matching verified feed description",
+            ),
+        )
+    with patch(
+        "gmail_discovery.scan",
+        return_value=({"abc": [replace(card, title="Quantitative Trader")]}, 1, 0),
+    ) as check:
+        result = collect(files[0].parent, dbpath, [])
+        assert check.call_args.kwargs["retry"] == ("abc",)
+    with patch("gmail_discovery.optional", return_value=result):
+        assert scan(files)["gmail_review"] == 1
+    with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as check:
+        result = collect(files[0].parent, dbpath, [])
+        check.assert_called_once_with(files[0].parent, {"abc"})
+    with closing(sqlite3.connect(dbpath)) as db:
+        assert db.execute("SELECT parser FROM gmail_messages").fetchone() == (3,)
+        assert db.execute("SELECT count(*) FROM leads").fetchone() == (5,)
+    with patch("gmail_discovery.optional", return_value=result):
+        assert scan(files)["review"] == 0
+
+
+def test_website_first_archived_and_backfill(files: tuple[Path, Path, Path]) -> None:
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+    from lead_bank import lead_entry
+
+    assert scan(files, JOB)["priority"] == 1
+    lead = queues(files[2])["Priority"][0]
+    assert lead["Discovery sources"] == "Website"
+    assert "Website" in lead_entry(lead, "Priority")[0]
+    archive_lead(files[2], lead, "Other")
+    card = Alert(
+        "m", "date", "linkedin", "https://jobs.lever.co/example/one", JOB.title
+    )
+    with patch("gmail_discovery.optional", return_value=Batch({"m": [card]}, 1)):
+        summary = scan(files)
+    assert summary["gmail_duplicates"] == 1 and not queues(files[2])["Priority"]
+    with closing(sqlite3.connect(files[2])) as db:
+        raw = db.execute("SELECT fields FROM leads WHERE job_id=-1").fetchone()[0]
+        row = json.loads(raw)
+        assert (
+            row["Discovery sources"] == "Website Email"
+            and row["Archive reason"] == "Other"
+        )
+        assert (
+            row["Original description"] == JOB.description
+            and row["Neural shadow"] == lead["Neural shadow"]
+        )
+        assert db.execute("select count(*) from leads").fetchone() == (5,)
+
+
+def test_parser_v3_replaces_shifted_fields_once(files, capsys):
+    from dataclasses import asdict
+
+    from gmail_alerts import Alert
+    from gmail_diagnostics import inspect
+    from gmail_discovery import collect, reference
+
+    legacy, _, path = files
+    url = "https://www.linkedin.com/jobs/view/1234567"
+    bad = Alert(
+        "old", "date", "linkedin", url, "-" * 57, "Wrong title", "Wrong company"
+    )
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""CREATE TABLE gmail_messages(message_id TEXT PRIMARY KEY, parser INTEGER);
+        INSERT INTO gmail_messages VALUES('old',2);
+        CREATE TABLE gmail_postings(posting_key TEXT PRIMARY KEY,evidence TEXT,outcome TEXT);""")
+        db.execute(
+            "INSERT INTO gmail_postings VALUES(?,?,?)",
+            (
+                reference(url),
+                json.dumps({"old": asdict(bad)}),
+                "excluded by preliminary screening",
+            ),
+        )
+    good = replace(
+        bad, title="Quantitative Researcher, PhD", employer="Example", location=""
+    )
+    with patch("gmail_discovery.scan", return_value=({"old": [good]}, 1, 0)) as fetch:
+        batch = collect(legacy.parent, path, [])
+        assert fetch.call_args.kwargs["retry"] == ("old",)
+    with patch("gmail_discovery.optional", return_value=batch):
+        assert scan(files)["gmail_review"] == 1
+    before = path.read_bytes()
+    inspect(path)
+    row = json.loads(capsys.readouterr().out)
+    assert path.read_bytes() == before
+    assert (
+        row["linkedin_id"],
+        row["title"],
+        row["employer"],
+        row["location"],
+        row["parser"],
+    ) == ("1234567", good.title, "Example", "", 3)
+    assert row["outcome"].startswith("preliminary ")
+    with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as fetch:
+        again = collect(legacy.parent, path, [])
+        fetch.assert_called_once_with(legacy.parent, {"old"})
+        assert not again.links
+
+
+def test_conflicts_and_invalid_titles_never_screened(files):
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+
+    a = Alert(
+        "a",
+        "date",
+        "linkedin",
+        "https://www.linkedin.com/jobs/view/9999",
+        "Research Scientist",
+        "Lab",
+    )
+    b = replace(a, message="b", employer="Different")
+    invalid = replace(a, url=a.url + "1", title="-" * 57)
+    batch = Batch({"a": [a, invalid], "b": [b]}, 2)
+    with (
+        patch("gmail_discovery.optional", return_value=batch),
+        patch.object(worker.recovery, "preliminary") as screen,
+    ):
+        result = scan(files)
+        screen.assert_not_called()
+    assert [
+        result["gmail_" + k]
+        for k in (
+            "extracted",
+            "duplicates",
+            "conflicts",
+            "unusable",
+            "preliminary",
+            "priority",
+            "review",
+            "errors",
+        )
+    ] == [3, 1, 1, 1, 0, 0, 0, 0]
+
+
+def test_submission_blocks_gmail_enrichment_and_multiple_urls(files):
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+
+    _, apps, leads = files
+    with closing(sqlite3.connect(apps)) as db, db:
+        db.execute(
+            """UPDATE applications SET company='ACME, Inc.',position=?,stage='Rejected',
+            applied='2025-01-01',job_url='https://other.org/job
+https://example.org/one?utm_source=alert'""",
+            (JOB.title.upper().replace(" ", "-"),),
+        )
+    snapshot = apps.read_bytes()
+    first = Alert(
+        "m",
+        "date",
+        "linkedin",
+        "https://www.linkedin.com/jobs/view/99999",
+        JOB.title,
+        JOB.company,
+        "Boston",
+    )
+    second = replace(first, url="https://jobs.lever.co/acme/other")
+    extra = replace(JOB, url=second.url, job_id="other", requisition_id="ABC")
+    batch = Batch({"m": [first, second]}, 1, extra=[extra])
+    with (
+        patch("gmail_discovery.optional", return_value=batch),
+        patch.object(worker.recovery, "preliminary", side_effect=AssertionError),
+    ):
+        summary = scan(
+            files,
+            replace(JOB, company="Different", title="Other"),
+            replace(extra, url="https://other.org/new", location="Miami"),
+        )
+    assert summary["known"] == 3
+    assert summary["gmail_duplicates"] == 2
+    assert summary["gmail_preliminary"] == summary["priority"] == summary["review"] == 0
+    assert apps.read_bytes() == snapshot
+    assert not queues(leads, apps)["Priority"]
+
+
+def test_cross_source_projection_late_application_and_rescore(files):
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+    from lead_bank import lead_entry, lead_overview
+
+    _, apps, leads = files
+    card = Alert(
+        "m",
+        "date",
+        "linkedin",
+        "https://www.linkedin.com/jobs/view/12345",
+        JOB.title,
+        JOB.company,
+        "Chicago",
+    )
+    with patch("gmail_discovery.optional", return_value=Batch({"m": [card]}, 1)):
+        result = scan(files, JOB)
+    assert result["priority"] == 1 and result["review"] == 0
+    assert result["gmail_preliminary"] == 1
+    (row,) = queues(leads, apps)["Priority"]
+    assert row["Original description"] == JOB.description
+    label, _ = lead_entry(row, "Priority")
+    assert "Website" in label and "Email" in label
+    save_feedback(leads, row, RATINGS[0], "retain this note")
+    with closing(worker.readonly(leads)) as db:
+        originals = db.execute(
+            "SELECT * FROM leads WHERE job_id<0 ORDER BY job_id"
+        ).fetchall()
+    assert {json.loads(r[1])["Application URL"] for r in originals} == {
+        JOB.url,
+        card.url,
+    }
+    assert sum(g == "Priority" for g, *_ in lead_overview(leads, apps)) == 1
+    with closing(sqlite3.connect(apps)) as db, db:
+        db.execute(
+            "UPDATE applications SET company=?,position=?,stage='Draft'",
+            (JOB.company, JOB.title),
+        )
+    assert len(queues(leads, apps)["Priority"]) == 1
+    with closing(sqlite3.connect(apps)) as db, db:
+        db.execute("UPDATE applications SET applied='2026-01-01',stage='Applied'")
+    before = apps.read_bytes(), leads.read_bytes()
+    assert not queues(leads, apps)["Priority"]
+    assert all(g != "Priority" for g, *_ in lead_overview(leads, apps))
+    assert before == (apps.read_bytes(), leads.read_bytes())
+    for _ in range(2):
+        with patch.object(worker.web_shadow, "batch", return_value=[]) as shadow:
+            assert scan(files, JOB)["priority"] == 0
+            assert not shadow.call_args.args[1]
+    assert before[0] == apps.read_bytes()
+    with closing(worker.readonly(leads)) as db:
+        assert (
+            db.execute("SELECT * FROM leads WHERE job_id<0 ORDER BY job_id").fetchall()
+            == originals
+        )
+
+
+def test_disputed_preliminary_identity_preserved(files):
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+
+    _, apps, leads = files
+    card = Alert(
+        "m",
+        "date",
+        "linkedin",
+        "https://www.linkedin.com/jobs/view/98765",
+        JOB.title,
+        JOB.company,
+    )
+    with patch("gmail_discovery.optional", return_value=Batch({"m": [card]}, 1)):
+        assert scan(files)["review"] == 1
+    with closing(sqlite3.connect(leads)) as db, db:
+        db.execute(
+            "UPDATE gmail_postings SET evidence=?",
+            (
+                json.dumps(
+                    {
+                        "m": {
+                            "employer": "Other",
+                            "title": "Jobs similar to Research Scientist",
+                        }
+                    }
+                ),
+            ),
+        )
+    snapshot = leads.read_bytes()
+    assert [r["Job Scout ID"] for r in queues(leads, apps)["Review"]] == ["1"]
+    assert leads.read_bytes() == snapshot
+
+
+def test_history_rechecked_after_scoring(files):
+    def submit_during_scan(_legacy, posts):
+        with closing(sqlite3.connect(files[1])) as db, db:
+            db.execute(
+                "UPDATE applications SET company=?,position=?,applied='2025-01-02'",
+                (JOB.company, JOB.title),
+            )
+        return ["{}"] * len(posts)
+
+    with patch("web_shadow.batch", side_effect=submit_during_scan):
+        assert scan(files, JOB)["priority"] == 0
+    with closing(worker.readonly(files[2])) as db:
+        assert db.execute("SELECT count(*) FROM leads WHERE job_id<0").fetchone() == (
+            0,
+        )
+
+
+def test_two_requisitions_one_visible_role(files):
+    from lead_bank import lead_overview
+
+    _, apps, leads = files
+    second = replace(SECOND, title=JOB.title, requisition_id="R2", location="Miami, FL")
+    first = replace(JOB, requisition_id="R1")
+    for expected in (1, 0):
+        result = scan(files, first, second)
+        assert result["priority"] + result["review"] == expected
+        assert (
+            sum(g in {"Priority", "Review"} for g, *_ in lead_overview(leads, apps))
+            == 2
+        )
+    with closing(worker.readonly(leads)) as db:
+        assert {
+            json.loads(raw)["Source requisition ID"]
+            for (raw,) in db.execute("SELECT fields FROM leads WHERE job_id<0")
+        } == {"R1", "R2"}

@@ -129,7 +129,7 @@ def test_read_only_posting_selection(tmp_path: Path) -> None:
         for key in (1, -1, -2, -3, -4):
             fields = dict.fromkeys(HEADERS, "") | {
                 "Employer": "Acme",
-                "Job title": "Role",
+                "Job title": "Role" if key == 1 else f"Role {key}",
                 "Job Scout ID": str(key),
                 "Lead status": "New",
                 "Application queue": "Worth reviewing"

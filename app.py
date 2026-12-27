@@ -10,6 +10,7 @@ from datetime import date
 
 import streamlit as st
 
+import gmail_auth
 import web_shadow
 from application_bank import (
     CV_LABELS,
@@ -656,7 +657,7 @@ def show_statistics() -> None:
 
     st.subheader("Job Discovery", anchor=False)
     try:
-        rows = lead_overview(LEADS)
+        rows = lead_overview(LEADS, DATABASE)
     except sqlite3.Error:
         st.error("The private Job Discovery database is unavailable.")
         active_leads = None
@@ -891,6 +892,25 @@ elif section == "Job Discovery":
                 "Discover More Jobs", type="primary", key="discover_jobs"
             )
             retrain = st.button("Retrain Neural Network", key="retrain_network")
+            if gmail_auth.connected():
+                st.caption("Gmail Connected", width="content")
+                if st.button("Disconnect", key="disconnect_gmail"):
+                    try:
+                        gmail_auth.disconnect()
+                    except OSError:
+                        st.error("Could not remove the local Gmail grant.")
+                    else:
+                        st.rerun()
+            elif st.button("Connect Gmail", key="connect_gmail"):
+                try:
+                    with st.spinner(
+                        "Complete read-only authorization in your browser…"
+                    ):
+                        gmail_auth.authorize()
+                except gmail_auth.AuthorizationError as error:
+                    st.error(str(error))
+                else:
+                    st.rerun()
         if discover:
             try:
                 with st.spinner("Searching live employer boards…"):

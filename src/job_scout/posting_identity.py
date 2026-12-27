@@ -36,3 +36,16 @@ def name(company: str, title: str) -> tuple[str, str]:
         return " ".join(re.findall(r"[\w+#]+", value.casefold().replace("&", " and ")))
 
     return words(company), words(title)
+
+
+def role(company: str, title: str) -> tuple[str, str] | None:
+    """Conservative Web recommendation key. Never compare incomplete pairs."""
+    employer, position = name(company, title)
+    employer = re.sub(
+        r" (?:incorporated|inc|corporation|corp|llc|l l c|ltd|limited|llp|l l p|gmbh)$",
+        "",
+        employer,
+    )
+    if not employer or not position:
+        return None
+    return employer, position

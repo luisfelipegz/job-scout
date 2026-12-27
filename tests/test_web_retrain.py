@@ -206,3 +206,14 @@ def test_lock_and_failure(db):
     with patch.object(w, "train", side_effect=ValueError), pytest.raises(ValueError):
         w.command(legacy, "train", "")
     assert shadow.state(legacy)["active"] == shadow.MODEL
+
+
+def test_exclude_preliminary_even_with_stale_body(db):
+    legacy, leads = db
+    put(leads, -1, "3/3 Strong Fit")
+    with closing(sqlite3.connect(leads)) as conn, conn:
+        conn.execute(
+            """UPDATE leads SET fields=json_set(fields,'$.Evaluation','preliminary')"""
+        )
+    accepted, excluded = w.collect([], set(), legacy, leads)
+    assert not accepted and excluded[0]["reason"] == "preliminary evaluation"

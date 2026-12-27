@@ -1,0 +1,123 @@
+# Web allowlist only. Each identity must also pass private configuration and registry checks.
+
+[[companies]]
+name = "DRW"
+provider = "greenhouse"
+board_id = "drweng"
+
+[[companies]]
+name = "QuEra Computing"
+provider = "greenhouse"
+board_id = "queracomputinginc"
+
+[[companies]]
+name = "QuantCo"
+provider = "lever"
+board_id = "quantco-"
+
+[[companies]]
+name = "Atom Computing"
+provider = "lever"
+board_id = "atomcomputing"
+
+[[companies]]
+name = "Lila Sciences"
+provider = "greenhouse"
+board_id = "lilasciences"
+
+[[companies]]
+name = "Periodic Labs"
+provider = "ashby"
+board_id = "periodic-labs"
+
+# Expansion across trading, data science, ML, simulation, devices and industrial research.
+
+[[companies]]
+name = "Tower Research Capital"
+provider = "greenhouse"
+board_id = "towerresearchcapital"
+
+[[companies]]
+name = "Chicago Trading Company"
+provider = "greenhouse"
+board_id = "chicagotrading"
+
+[[companies]]
+name = "DV Trading"
+provider = "greenhouse"
+board_id = "dvtrading"
+
+[[companies]]
+name = "IMC"
+provider = "greenhouse"
+board_id = "imc"
+
+[[companies]]
+name = "Snorkel AI"
+provider = "greenhouse"
+board_id = "snorkelai"
+
+[[companies]]
+name = "Flatiron Health"
+provider = "greenhouse"
+board_id = "flatironhealth"
+
+[[companies]]
+name = "PhysicsX"
+provider = "greenhouse"
+board_id = "physicsx"
+
+[[companies]]
+name = "Schrödinger"
+provider = "greenhouse"
+board_id = "schrdinger"
+
+[[companies]]
+name = "Lightmatter"
+provider = "greenhouse"
+board_id = "lightmatter"
+
+[[companies]]
+name = "SiTime"
+provider = "greenhouse"
+board_id = "sitimecorporation"
+
+[[companies]]
+name = "Oratomic"
+provider = "ashby"
+board_id = "oratomic"
+
+[[companies]]
+name = "Sygaldry Technologies"
+provider = "ashby"
+board_id = "sygaldry-technologies"
+
+[[companies]]
+name = "MatX"
+provider = "ashby"
+board_id = "matx"
+
+[[companies]]
+name = "Thinking Machines Lab"
+provider = "ashby"
+board_id = "thinkingmachines"
+
+[[companies]]
+name = "Belvedere Trading"
+provider = "lever"
+board_id = "belvederetrading"
+
+[[companies]]
+name = "Rigetti Computing"
+provider = "lever"
+board_id = "rigetti"
+
+[[companies]]
+name = "Western Digital"
+provider = "smartrecruiters"
+board_id = "WesternDigital"
+
+[[companies]]
+name = "Bosch Group"
+provider = "smartrecruiters"
+board_id = "BoschGroup"

@@ -5,30 +5,35 @@ import fcntl
 import hashlib
 import json
 import sqlite3
+import time
 from collections import Counter
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+import gmail_discovery
+import lead_recovery as recovery
 import web_shadow
 from application_bank import DATABASE
+from gmail_alerts import combine, valid_title
 from job_scout import daily, storage
 from job_scout.config import Company, load_companies
 from job_scout.models import JobPosting
-from job_scout.posting_identity import name, urls
+from job_scout.posting_identity import name, role, urls
 from job_scout.retrieval import retrieve
 from job_scout.views import Opportunity
-from lead_bank import HEADERS, LEADS, Lead, queues, ranking_key
-
-# Allow only these previously verified, non-focused public feeds from the user's config.
-BOARDS = (
-    ("greenhouse", "drweng"),
-    ("greenhouse", "queracomputinginc"),
-    ("lever", "quantco-"),
-    ("lever", "atomcomputing"),
-    ("greenhouse", "lilasciences"),
-    ("ashby", "periodic-labs"),
+from lead_bank import (
+    HEADERS,
+    LEADS,
+    Lead,
+    Submissions,
+    lead_group,
+    queues,
+    ranking_key,
+    selection,
 )
+
+BOARD_FILE = Path(__file__).with_name("web_boards.toml")
 
 
 def readonly(path: Path) -> sqlite3.Connection:
@@ -177,6 +182,7 @@ def _discover(
     companies: list[Company],
     settings: daily.Settings,
 ) -> dict[str, int | list[str]]:
+    start = time.monotonic()
     errors: list[str] = []
     configured = {(c.provider, c.board_id): c for c in companies if not c.focused}
     with closing(readonly(legacy)) as db:
@@ -186,31 +192,44 @@ def _discover(
             )
         )
         selected = []
-        for board_key in BOARDS:
+        # The allowlist selects identities only. Keep the private registry's metadata.
+        for board in load_companies(BOARD_FILE):
+            board_key = (board.provider, board.board_id)
             if board_key in allowed and board_key in configured:
                 selected.append(configured[board_key])
             else:
                 errors.append(f"{board_key[1]} unavailable or restricted")
         known = legacy_index(db)
-        active = queues(leads.resolve())
+        historical = (
+            {
+                k: url
+                for k, source, url in db.execute("SELECT id,source,canonical FROM jobs")
+                if source in recovery.DIRECT
+            }
+            if any(r[1] == "id" for r in db.execute("PRAGMA table_info(jobs)"))
+            else {}
+        )
+        active = queues(leads.resolve(), applications)
         previous = active["Priority"] + active["Review"]
         eligible = [
             (ranking_key(r), post)
             for r in previous
             if (post := existing_input(db, r)) is not None
         ]
-    with closing(readonly(applications)) as apps:
-        applied = set()
-        for employer, title, links in apps.execute(
-            "SELECT company,position,job_url FROM applications"
-        ):
-            if not urls(links):
-                applied.add(name(employer, title))
-            known.update(urls(links))
+    history = Submissions.load(applications)
+    known.update(history.links)
     with closing(readonly(leads)) as local:
         lead_index(local, known)
+    pending = {
+        k: int(r["Job Scout ID"])
+        for r in previous
+        if r.get("Evaluation") == "preliminary"
+        for k in recovery.identities(r)
+    }
     examined = skipped = 0
     candidates: list[tuple[Opportunity, datetime]] = []
+    reassessed: dict[int, tuple[Opportunity, datetime]] = {}
+    received: list[tuple[JobPosting, datetime]] = []
     # Fetch before taking a write lock. Never evaluate cached Legacy postings.
     for company, feed in retrieve(selected):
         retrieved_at = datetime.now(UTC)
@@ -220,24 +239,69 @@ def _discover(
         skipped += counts["duplicate rows"]
         if warning:
             errors.append(f"{company.name}: {info[0]} feed ({info[2]} invalid)")
-        for job in jobs:
-            keys = posting_keys(job)
-            if keys & known or (
-                name(job.company, job.title) in applied
-                and not valid_requisition(job.requisition_id)
+        received.extend((job, retrieved_at) for job in jobs)
+    web = {k for posting, _ in received for k in posting_keys(posting)}
+    alerts = gmail_discovery.optional(
+        legacy,
+        leads,
+        [c for k, c in configured.items() if k in allowed and c not in selected],
+        start,
+    )
+    submitted_refs: set[str] = set()
+    if alerts:
+        for feed_job, _ in received:
+            if ref := alerts.match(feed_job):
+                alerts.overlaps.add(ref)
+        if alerts.issue:
+            errors.append(alerts.issue)
+        alerts.mark_known(known)
+        for k, cards in alerts.links.items():
+            card = combine(cards)
+            if k not in alerts.conflicts and history.matches(
+                card.employer, card.title, {k, storage.canonical(card.url)}
             ):
-                skipped += 1
-                continue
-            if not job.description or not job.description.strip():
-                errors.append(f"{company.name}: missing description")
-                continue
+                submitted_refs.add(k)
+                alerts.outcomes[k] = "known"
+        received.extend((job, datetime.now(UTC)) for job in alerts.extra)
+    for job, retrieved_at in received:
+        ref = alerts.match(job) if alerts else ""
+        keys = posting_keys(job)
+        targets = {pending[k] for k in keys & pending.keys()}
+        if (
+            ref in submitted_refs
+            or (keys & known and len(targets) != 1)
+            or history.matches(job.company, job.title, keys)
+        ):
+            skipped += 1
+            if alerts and ref:
+                alerts.outcomes[ref] = "known"
+            continue
+        if not job.description or not job.description.strip():
+            errors.append(f"{job.company}: missing description")
+            continue
+        try:
             result = settings.assess(job)
-            if (
-                result.queue in ("priority", "review")
-                and result.fit.score is not None
-                and result.priority.value is not None
-            ):
-                candidates.append((result, retrieved_at))
+        except Exception:
+            if not alerts or job not in alerts.extra:
+                raise
+            alerts.errors += 1
+            continue
+        if alerts and ref and result.fit.score is not None:
+            alerts.enriched.add(ref)
+            alerts.outcomes[ref] = result.queue or "evaluated"
+        if (
+            result.queue in ("priority", "review")
+            and result.fit.score is not None
+            and result.priority.value is not None
+        ):
+            candidates.append((result, retrieved_at))
+        elif (
+            len(targets) == 1
+            and result.fit.score is not None
+            and result.priority.value is not None
+        ):
+            # Keep a previously visible card available for manual disposition.
+            reassessed[next(iter(targets))] = (result, retrieved_at)
     # Classifications are final before optional inference. Never hold a lock on SQLite while scoring.
     shadows = web_shadow.batch(
         legacy,
@@ -252,9 +316,9 @@ def _discover(
         + [post for _, post in eligible],
     )
     scores: dict[str, float] = {}
-    for (identity, _), raw in zip(eligible, shadows[len(candidates) :], strict=True):
+    for (ranking_id, _), raw in zip(eligible, shadows[len(candidates) :], strict=True):
         if (value := web_shadow.ordering_score(raw)) is not None:
-            scores[identity] = value
+            scores[ranking_id] = value
     existing_scored = len(scores)
     additions: Counter[str] = Counter()
     with (
@@ -264,29 +328,168 @@ def _discover(
         db,
     ):
         db.execute("BEGIN IMMEDIATE")
+        history = Submissions.load(applications)
         key = lead_index(db, known)
+
+        def active_roles() -> dict[object, tuple[str, str]]:
+            return {
+                role(r["Employer"], r["Job title"]) or r["Job Scout ID"]: (
+                    g.lower(),
+                    r["Job Scout ID"],
+                )
+                for g, r in selection(db, history)
+                if g in ("Priority", "Review")
+            }
+
+        before = active_roles()
+        inserted: set[str] = set()
+        from_mail: set[str] = set()
+        mail = {}
+        if alerts:
+            for ref, cards in alerts.links.items():
+                if ref in alerts.conflicts:
+                    continue
+                mail[ref] = cards
+                for card in cards:
+                    mail[storage.canonical(card.url)] = cards
+        recovery.reconcile(db, historical, web, mail)
         for (row, retrieved_at), shadow in zip(
             candidates, shadows[: len(candidates)], strict=True
         ):
             keys = posting_keys(row.job)
-            if keys & known:
+            targets = {pending[k] for k in keys & pending.keys()}
+            upgrading = len(targets) == 1
+            if (keys & known and not upgrading) or history.matches(
+                row.job.company, row.job.title, keys
+            ):
                 skipped += 1
                 continue
-            # Negative local IDs cannot collide with positive Legacy posting IDs.
-            key -= 1
-            lead = new_lead(row, key, settings.signature, retrieved_at)
+            if upgrading:
+                identity = targets.pop()
+                raw, link = db.execute(
+                    "SELECT fields,application_ref FROM leads WHERE job_id=?",
+                    (identity,),
+                ).fetchone()
+                old = json.loads(raw)
+                if (
+                    link
+                    or old.get("Evaluation") != "preliminary"
+                    or lead_group(old) not in ("Priority", "Review")
+                ):
+                    continue
+            else:
+                key -= 1
+                identity = key
+            lead = new_lead(row, identity, settings.signature, retrieved_at)
+            ref = alerts.match(row.job) if alerts else ""
+            recovery.sources(
+                lead,
+                website=bool(keys & web),
+                cards=alerts.links[ref] if alerts and ref else None,
+            )
+            lead["Eligibility"] = row.priority.authorization.status.value
+            if alerts and ref:
+                alerts.outcomes[ref] = f"lead {identity}"
+                if not upgrading:
+                    from_mail.add(str(identity))
             lead["Neural shadow"] = shadow
+            if upgrading:
+                recovery.upgrade(old, lead)
+                lead = old
             if (value := web_shadow.ordering_score(shadow)) is not None:
                 scores[ranking_key(lead)] = value
                 additions["neural"] += 1
             else:
                 additions["fallbacks"] += 1
-            db.execute(
-                "INSERT INTO leads(job_id,fields) VALUES (?,?)",
-                (key, json.dumps(lead, sort_keys=True)),
-            )
+            if upgrading:
+                db.execute(
+                    "UPDATE leads SET fields=? WHERE job_id=?",
+                    (json.dumps(lead, sort_keys=True), identity),
+                )
+            else:
+                inserted.add(str(identity))
+                db.execute(
+                    "INSERT INTO leads(job_id,fields) VALUES (?,?)",
+                    (identity, json.dumps(lead, sort_keys=True)),
+                )
+
             known.update(keys)
-            additions[row.queue] += 1
+        for target, (assessment, stamp) in reassessed.items():
+            raw, link = db.execute(
+                "SELECT fields,application_ref FROM leads WHERE job_id=?", (target,)
+            ).fetchone()
+            previous_row = json.loads(raw)
+            if (
+                link
+                or history.matches(
+                    assessment.job.company,
+                    assessment.job.title,
+                    posting_keys(assessment.job),
+                )
+                or previous_row.get("Evaluation") != "preliminary"
+                or lead_group(previous_row) not in ("Priority", "Review")
+            ):
+                continue
+            updated = new_lead(assessment, target, settings.signature, stamp)
+            updated["Eligibility"] = assessment.priority.authorization.status.value
+            recovery.upgrade(previous_row, updated)
+            if not previous_row.get("Qualification check"):
+                previous_row["Qualification check"] = (
+                    assessment.reason
+                    or "Full assessment did not qualify. Verify before applying."
+                )
+            db.execute(
+                "UPDATE leads SET fields=? WHERE job_id=?",
+                (json.dumps(previous_row, sort_keys=True), target),
+            )
+        if alerts and (alerts.messages or alerts.recovered):
+            for ref, cards in alerts.links.items():
+                if ref in alerts.outcomes:
+                    continue
+                card = combine(cards)
+                if not valid_title(card.title):
+                    alerts.unusable += 1
+                    continue
+                card_keys = {ref, storage.canonical(card.url)}
+                if card_keys & known or history.matches(
+                    card.employer, card.title, card_keys
+                ):
+                    alerts.outcomes[ref] = "known"
+                    continue
+                alerts.preliminary += 1
+                group = recovery.preliminary(card, settings)
+                if not group:
+                    alerts.outcomes[ref] = "excluded by preliminary screening"
+                    continue
+                key -= 1
+                lead = recovery.partial_lead(card, key, group)
+                recovery.sources(lead, cards=cards)
+                db.execute(
+                    "INSERT INTO leads(job_id,fields) VALUES (?,?)",
+                    (key, json.dumps(lead, sort_keys=True)),
+                )
+                known.update(recovery.identities(lead))
+                alerts.outcomes[ref] = f"preliminary {key}"
+                inserted.add(str(key))
+                from_mail.add(str(key))
+            db.execute("SAVEPOINT alerts")
+            try:
+                alerts.store(db)
+            except (sqlite3.Error, ValueError, TypeError, AttributeError):
+                db.execute("ROLLBACK TO alerts")
+                errors.append("Gmail registry unavailable. Messages will be retried.")
+                alerts.errors += 1
+            db.execute("RELEASE alerts")
+        # Multiple source observations may represent just one new recommendation.
+        for pair, (bucket, identifier) in active_roles().items():
+            if pair in before or identifier not in inserted:
+                continue
+            additions[bucket] += 1
+            if alerts and identifier in from_mail:
+                if bucket == "priority":
+                    alerts.priority += 1
+                else:
+                    alerts.review += 1
         # Rebuild only the derived display order, never the lead records.
         db.execute(
             "CREATE TABLE IF NOT EXISTS web_order(identity TEXT PRIMARY KEY,hybrid REAL NOT NULL)"
@@ -296,6 +499,7 @@ def _discover(
             db.execute("DELETE FROM web_order")
             db.executemany("INSERT INTO web_order VALUES (?,?)", scores.items())
     return {
+        **(alerts.summary() if alerts else {}),
         "examined": examined,
         "neural": additions["neural"],
         "fallbacks": additions["fallbacks"],

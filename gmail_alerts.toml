@@ -1,0 +1,10 @@
+# Exact From addresses and explicitly permitted subject fragments only.
+days = 14
+subjects = ["job alert", "job recommendations", "jobs for you", "recommended jobs", "jobs that match", "new jobs", "jobs matching", "job matches", "jobs you may be interested in"]
+
+[senders]
+linkedin = ["jobalerts-noreply@linkedin.com", "jobs-noreply@linkedin.com"]
+indeed = ["alert@indeed.com", "jobalerts@indeed.com"]
+glassdoor = ["jobs@glassdoor.com", "jobagent@glassdoor.com"]
+handshake = ["notifications@joinhandshake.com", "jobs@joinhandshake.com"]
+efinancialcareers = ["jobalerts@efinancialcareers.com", "jobs@efinancialcareers.com"]

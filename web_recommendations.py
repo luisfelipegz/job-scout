@@ -35,7 +35,7 @@ def select_jobs(
 ) -> tuple[dict[int, tuple[str, str]], Counter[str]]:
     """Require a verified application link or one matching URL and employer/title."""
     apps = visible_applications(applications)
-    active = queues(leads)
+    active = queues(leads, applications)
     selected: dict[int, tuple[str, str]] = {}
     missing: Counter[str] = Counter()
     with closing(readonly(legacy)) as db:

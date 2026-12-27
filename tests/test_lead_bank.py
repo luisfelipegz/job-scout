@@ -58,9 +58,17 @@ def files(tmp_path: Path) -> tuple[Path, Path, Path]:
             (json.dumps({"links": {"8": {"row": 17}}}),),
         )
     leads = [
-        lead(2, "High priority"),
+        lead(2, "High priority")
+        | {
+            "Job title": "Research Engineer",
+            "Application URL": "https://example.org/jobs/2",
+        },
         lead(1, "Apply today"),
-        lead(3, "Worth reviewing"),
+        lead(3, "Worth reviewing")
+        | {
+            "Job title": "Applied Scientist",
+            "Application URL": "https://example.org/jobs/3",
+        },
         lead(4, "Archived"),
         lead(5, "Apply today", "Applied"),
         lead(6, "High priority", "Dismissed"),
@@ -133,6 +141,7 @@ def test_page(files: tuple[Path, Path, Path]) -> None:
     st.columns.return_value = MagicMock(), MagicMock()
     with (
         patch.dict(sys.modules, {"streamlit": st}),
+        patch("gmail_auth.connected", return_value=False),
         patch("lead_bank.queues", return_value=queues(files[1])),
         patch("sqlite3.connect", side_effect=AssertionError),
     ):
@@ -145,6 +154,7 @@ def test_page(files: tuple[Path, Path, Path]) -> None:
         "Statistics",
         "Discover More Jobs",
         "Retrain Neural Network",
+        "Connect Gmail",
         "Apply",
         "Edit",
         "Archive",
@@ -636,3 +646,40 @@ def test_apply_rollback(banks: tuple[Path, Path, Lead]) -> None:
     with pytest.raises(sqlite3.IntegrityError, match="link failed"):
         record(banks)
     assert not visible_applications(apps) and leads.read_bytes() == before
+
+
+def test_conservative_role_identity():
+    from job_scout.posting_identity import role
+
+    base = role("Acme, LLC", "Quantitative Researcher")
+    assert base and role(" ACME Inc. ", "quantitative  - researcher") == base
+    assert not role("", "Scientist") and not role("Acme", "")
+    titles = [
+        "Quantitative Researcher",
+        "Senior Quantitative Researcher",
+        "Quantitative Researcher 2027",
+        "Quantitative Researcher 2028",
+        "Quantitative Researcher - PhD",
+        "Quantitative Researcher - Master's",
+        "Quantitative Researcher - ML",
+        "Quantitative Researcher - Intern",
+        "C Engineer",
+        "C++ Engineer",
+        "C# Engineer",
+    ]
+    assert len({role("Acme", t) for t in titles}) == len(titles)
+
+
+def test_incomplete_names_and_archives_are_independent(tmp_path):
+    path = tmp_path / "leads.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE leads(job_id INTEGER PRIMARY KEY,fields,application_ref)"
+        )
+        for i in range(4):
+            row = lead(i, "Archived" if i == 0 else "High priority") | {
+                "Application URL": f"https://example.org/{i}",
+                "Employer": "" if i > 1 else "Acme",
+            }
+            db.execute("INSERT INTO leads VALUES(?,?,NULL)", (i, json.dumps(row)))
+    assert [r["Job Scout ID"] for r in queues(path)["Priority"]] == ["1", "2", "3"]

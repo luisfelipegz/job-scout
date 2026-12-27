@@ -61,18 +61,103 @@ employer’s website. Job Scout only records the application locally. Check the
 details, add a fit rating if missing, confirm you submitted, then select **Save**.
 Saving links the application to the lead and archives the lead as **Applied**.
 
+Job Discovery and Statistics check submitted Applications each time they load.
+A matching posting link or an exact normalized company and position hides a
+recommendation, even after rejection or when a different board, location or
+requisition is involved. Drafts and deleted applications are excluded. Missing
+employers never match by title alone. Seniority, specialization and year remain
+part of the title.
+
+For repeat roles, the queue shows one representative, preferring a verified full
+description and combining source badges. Each original record keeps its own links,
+feedback and notes. Conflicting preliminary identities are held outside the active
+queue. Hidden records still count toward total leads and are not archived by this check.
+
 ### Discover More Jobs
 
-This button searches live employer feeds. The Web worker checks its six-board
-allowlist against private configuration and the active public registry. Its scope
-is narrower than the [Legacy daily command](docs/DAILY.md). Check the run summary
-for unavailable boards and duplicates.
+This button starts a search of the 24 employer boards in [web_boards.toml](web_boards.toml).
+Greenhouse, Lever, Ashby and SmartRecruiters cover trading, data science, AI,
+scientific computing, physics and semiconductor engineering. The worker uses
+only enabled, non-focused entries in `private/config.toml` whose exact provider
+and board ID also identify an active, unrestricted public board in the registry.
+
+To add a source, verify its public feed against the employer's careers site and
+register it first. Copy its name, provider and exact board ID into a new
+`[[companies]]` entry in the Web list. Set `enabled = false` there to pause it.
+Workable and Recruitee currently have only focused Legacy entries.
+
+Check the summary for unavailable boards and duplicates. Previously seen Legacy
+postings can be skipped even if never shown here. SmartRecruiters samples selected
+US posting details. Provider limits and the 180-second run timeout can reduce
+coverage. Job-board account searches and mailbox imports are outside this workflow.
 
 Legacy fit-v3 and the eligibility and priority rules select leads and assign
 queues. The neural network helps order comparable leads **within** each queue.
 It combines normalized fit and the neural score equally. Leads without a usable
 prediction keep their positions. Discovery preserves manual queue choices and
 does not train a model.
+
+### Optional Gmail job alerts
+
+1. In [Google Cloud](https://console.cloud.google.com/), use a dedicated project,
+   enable the Gmail API and configure Google Auth Platform branding and audience.
+   For personal testing choose External, Testing and add your own test account.
+   Under Data Access select only `https://www.googleapis.com/auth/gmail.readonly`.
+   Create a **Desktop app** client under Clients and download its JSON file.
+2. Run `mkdir -p private/gmail && chmod 700 private/gmail`. Place the download at
+   `private/gmail/client.json` and run `chmod 600 private/gmail/client.json`.
+   Keep this folder local and outside shared backups. The Git-ignored refresh
+   grant is an owner-only file (`grant.json`), unencrypted on disk. Access tokens
+   stay in memory.
+3. In Job Discovery select **Connect Gmail**. Complete Google's browser consent
+   on this computer within two minutes. The callback uses a temporary loopback
+   port. **Gmail Connected** means a local grant exists. **Disconnect** removes
+   that grant and keeps leads and history. To revoke Google's grant too, use
+   [Google Account connections](https://myaccount.google.com/connections).
+   For expired or revoked grants, disconnect if necessary and reconnect.
+   External testing refresh tokens can expire after seven days. Gmail read-only
+   is a [restricted scope](https://developers.google.com/workspace/gmail/api/auth/scopes).
+   Review Google's verification and security requirements before distributing.
+
+Only **Discover More Jobs** reads Gmail. The grant technically permits reading
+the entire mailbox. Job Scout limits list/get requests to a 14-day alert search
+and checks sender, subject and Google-reported DMARC alignment before reading
+bodies. It never changes messages, labels or read status. It skips attachments
+and never requests email links, images or tracking pixels. Check the starter
+addresses and English subject phrases in [gmail_alerts.toml](gmail_alerts.toml)
+against your LinkedIn, Indeed, Glassdoor, Handshake and eFinancialCareers alerts.
+Unrecognized senders, templates and opaque redirects may be missed.
+
+Each run checks up to 20 messages, including a one-time parser v3 retry for older
+incomplete, invalid or conflicting alerts within the search window. Direct ATS links can trigger up to
+two extra verified employer boards. Job Scout never follows arbitrary tracking
+links or signs into job sites. Links without usable role evidence remain private.
+The leads database stores message IDs and parser versions in `gmail_messages`
+and extracted card fields and outcomes in `gmail_postings`, without full emails.
+Parser v3 combines repeat links within each message, prefers HTML card labels
+and holds conflicting identities out of preliminary screening. Extracted counts
+one reference per posting URL per message. Duplicates include repeated identities
+across messages and overlaps with known records or employer feeds. Feed matches
+can also count as enriched. Missing or invalid titles without enrichment count
+as unusable. Conflicts are reported separately.
+
+After discovery, run `.venv/bin/python -B gmail_diagnostics.py` from the repository
+root for a read-only local listing of retained observations across runs. Inspect
+LinkedIn IDs, titles, employers, locations, parser versions and registry outcomes.
+Older observations without a version are marked legacy. Keep this output private.
+The command does not contact Gmail or print message IDs, bodies or tracking URLs.
+
+**Website** and **Email** show independent discovery channels. A matching link
+can add a badge to an existing record, including an archived one. Looking up an
+email link alone does not earn a Website badge. Discovery backfills reliable
+sources on the next run. Unverified origins stay blank.
+
+**Limited Information** means the alert passed preliminary screening using
+available role and eligibility evidence. Check the employer's site before
+applying. These cards carry no fit or neural score and cannot train the model.
+An exact match with a scorable employer description upgrades the active card in
+place, preserving feedback and manual decisions. The summary separates newly
+added email leads from overlapping, enriched, preliminary and unusable results.
 
 ## Skills
 

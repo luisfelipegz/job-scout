@@ -65,6 +65,9 @@ def collect(
                     event | {"reason": "invalid or missing rating/identity"}
                 )
                 continue
+            if row.get("Evaluation") == "preliminary":
+                excluded.append(event | {"reason": "preliminary evaluation"})
+                continue
             group = groups.get(key, key)
             body = row.get("Original description") or ""
             if key > 0:

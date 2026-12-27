@@ -116,7 +116,7 @@ def test_statistics(tmp_path: Path, empty: bool) -> None:
     assert worker.call_args.args[0][-1] == "web_recommendations.py"
     st.subheader.assert_any_call("Recommended Skills", anchor=False)
     assert [c.args[0] for c in connect.call_args_list] == [
-        p.as_uri() + "?mode=ro" for p in (apps, leads)
+        p.as_uri() + "?mode=ro" for p in (apps, apps, leads)
     ]
     assert before == [p.read_bytes() for p in (apps, leads)]
     st.metric.assert_called_once_with("Total applications", 0 if empty else 3)
