@@ -74,6 +74,22 @@ final (USA), (US), (United States), (U.S.) or (U.S.A.). It keeps seniority,
 degree, year and specializations such as (US Equities). Displayed titles stay
 as originally recorded.
 
+Explicit manual archives suppress equivalent company/title recommendations
+across sources. Older records with unclear archive reasons do not establish
+a manual decision. Only an unambiguous vacancy in a complete employer feed
+can reopen a confirmed closure. Temporary outages and expired listings also
+need a later successful availability check for the same URL. Feed presence
+alone is insufficient. Returning jobs pass normal screening and reuse their
+original lead ID with prior archive evidence retained. Reopenings and
+enrichments are counted separately from additions. Preliminary skips and
+missing inputs are separate from inference failures.
+
+Run `PYTHONPATH=src .venv/bin/python -B archive_reconciliation.py` from
+the project root for a private preview. It compares active Website copies
+with archived Legacy IDs, rechecks screening and simulates visibility changes
+in memory only. Ambiguous or manually annotated cases stay unchanged.
+The preview never writes a production decision.
+
 For repeat roles, the queue shows one representative, preferring a verified full
 description and combining source badges. Each original record keeps its own links,
 feedback and notes. Conflicting preliminary identities are held outside the active
@@ -174,12 +190,25 @@ can add a badge to an existing record, including an archived one. Looking up an
 email link alone does not earn a Website badge. Discovery backfills reliable
 sources on the next run. Unverified origins stay blank.
 
-**Limited Information** means the alert passed preliminary screening using
-available role and eligibility evidence. Check the employer's site before
-applying. These cards carry no fit or neural score and cannot train the model.
-An exact match with a scorable employer description upgrades the active card in
-place, preserving feedback and manual decisions. The summary separates newly
-added email leads from overlapping, enriched, preliminary and unusable results.
+**Limited Information** marks preliminary alerts and scored alerts whose
+employer vacancy identity still needs confirmation. Check the employer's
+site before applying. Neither kind of alert can train the model.
+
+On **Discover More Jobs**, existing preliminary cards can be scored in place
+from complete employer feeds already retrieved during the run. A verified
+posting URL, board-scoped ATS ID or verified requisition confirms identity.
+Without that link, a single active vacancy with the exact normalized employer
+and title, compatible known location and no conflicting evidence may receive
+a high-confidence evaluation. It retains Limited Information until independently
+confirmed. Both paths require a usable description. Historical observations
+alone never establish availability.
+
+The employer URL, posting identity, evidence, verification time and description
+hash are saved separately from the original link. Manual queue choices and
+feedback survive updates. An employer lookup alone does not add Website.
+An unsuccessful lookup retains the existing record. A successful assessment
+that fails eligibility or selection leaves the record outside the active queue.
+Only confirmed associations can proceed through the usual training checks.
 
 ### Offline employer matching
 
@@ -189,6 +218,7 @@ output private.
 ```sh
 PYTHONPATH=src .venv/bin/python -B employer_diagnostics.py --summary
 PYTHONPATH=src .venv/bin/python -B employer_diagnostics.py --detailed
+PYTHONPATH=src .venv/bin/python -B employer_diagnostics.py --preview --detailed
 ```
 
 This local diagnostic compares Web records with registered Legacy postings,
@@ -200,8 +230,11 @@ Confirmation requires a registered employer and independent posting evidence
 (an official posting URL, board-scoped ATS ID or verified requisition).
 A unique title and compatible location can support a strong candidate.
 Multiple possible vacancies stay ambiguous. Archive and application flags
-are independent of identity confidence. Neither command fetches postings,
-attaches descriptions, scores jobs or changes the queue.
+are independent of identity confidence. The optional preview simulates fit-v3
+on suitable cached candidates as if they were active and unique. It labels
+boards outside the normal search. These projections cannot verify availability.
+All commands are local and read-only. None fetches postings, attaches
+descriptions or changes the queue.
 
 ## Skills
 

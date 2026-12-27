@@ -217,3 +217,20 @@ def test_exclude_preliminary_even_with_stale_body(db):
         )
     accepted, excluded = w.collect([], set(), legacy, leads)
     assert not accepted and excluded[0]["reason"] == "preliminary evaluation"
+
+
+def test_inferred_employer_link_never_trains(db):
+    legacy, leads = db
+    put(leads, -1, "3/3 Strong Fit")
+    with closing(sqlite3.connect(leads)) as d, d:
+        d.execute(
+            """UPDATE leads SET fields=json_set(fields,'$."Enrichment confidence"','high','$.Evaluation','full')"""
+        )
+    jobs, excluded = w.collect([], set(), legacy, leads)
+    assert not jobs and excluded[0]["reason"] == "unconfirmed employer association"
+    with closing(sqlite3.connect(leads)) as d, d:
+        d.execute(
+            """UPDATE leads SET fields=json_set(fields,'$."Enrichment confidence"','confirmed')"""
+        )
+    jobs, excluded = w.collect([], set(), legacy, leads)
+    assert len(jobs) == 1 and not excluded

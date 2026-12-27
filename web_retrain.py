@@ -65,6 +65,9 @@ def collect(
                     event | {"reason": "invalid or missing rating/identity"}
                 )
                 continue
+            if row.get("Enrichment confidence", "confirmed") != "confirmed":
+                excluded.append(event | {"reason": "unconfirmed employer association"})
+                continue
             if row.get("Evaluation") == "preliminary":
                 excluded.append(event | {"reason": "preliminary evaluation"})
                 continue

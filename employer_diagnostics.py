@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 from job_scout.employer_match import Confidence, Posting, Result, Vacancy, match
 from job_scout.posting_identity import role, urls
 from job_scout.registry import HOSTS
-from lead_bank import Submissions, is_archived, selection
+from job_scout.skills.market import quality
+from lead_bank import Submissions, archive_origin, is_archived, selection
 
 ROOT = Path(__file__).resolve().parent / "private"
 
@@ -70,11 +71,18 @@ def audit(root: Path = ROOT) -> tuple[Counter[str], dict[int, tuple[Vacancy, Res
             )
         }
     queries = {
-        int(v["Job Scout ID"]): web_job(v)
+        int(v["Job Scout ID"]): replace(
+            web_job(v), provider="", board="", external="", requisition=""
+        )
+        if v.get("Enrichment confidence") == "high"
+        else web_job(v)
         for g, v in active
         if v.get("Evaluation") == "preliminary"
+        or v.get("Enrichment confidence") == "high"
     }
     archived = set()
+    automatic = set()
+    manual = set()
     applied = set()
     for lead_id, (v, linked) in rows.items():
         keys = urls(v.get("Application URL", "")) | set(
@@ -83,6 +91,10 @@ def audit(root: Path = ROOT) -> tuple[Counter[str], dict[int, tuple[Vacancy, Res
         keys.add(f"legacy/{lead_id}" if lead_id > 0 else f"web/{lead_id}")
         if is_archived(v):
             archived.update(keys)
+            if archive_origin(v) == "automatic":
+                automatic.update(keys)
+            if archive_origin(v) == "manual":
+                manual.update(keys)
         if linked or v.get("Lead status") == "Applied":
             applied.update(keys)
     pool: dict[str, list[Posting]] = defaultdict(list)
@@ -121,6 +133,7 @@ def audit(root: Path = ROOT) -> tuple[Counter[str], dict[int, tuple[Vacancy, Res
             stale: bool = False,
             *,
             feed: bool = False,
+            sufficient: bool = False,
         ) -> None:
             owner = key(j.company)
             group = owner or employer(j.company)
@@ -166,6 +179,9 @@ def audit(root: Path = ROOT) -> tuple[Counter[str], dict[int, tuple[Vacancy, Res
                     stale,
                     bool(links & archived),
                     bool(links & applied) or history.matches(j.company, j.title, links),
+                    manual=bool(links & manual),
+                    automatic=bool(links & automatic),
+                    sufficient=sufficient,
                 )
             )
 
@@ -182,6 +198,7 @@ def audit(root: Path = ROOT) -> tuple[Counter[str], dict[int, tuple[Vacancy, Res
                     stamp,
                     bool(misses),
                     feed=True,
+                    sufficient=quality(data.get("description")) == "usable",
                 )
     for i, (v, _) in rows.items():
         if i in queries or i in legacy_ids and not v.get("Original description"):
@@ -192,7 +209,14 @@ def audit(root: Path = ROOT) -> tuple[Counter[str], dict[int, tuple[Vacancy, Res
             and hashlib.sha256(body.encode()).hexdigest()
             == v.get("Description SHA-256")
         )
-        add(f"web/{i}", web_job(v), valid, v.get("Retrieved UTC", ""), feed=valid)
+        add(
+            f"web/{i}",
+            web_job(v),
+            valid,
+            v.get("Retrieved UTC", ""),
+            feed=valid,
+            sufficient=valid and quality(body) == "usable",
+        )
     for file in (
         "h1/sources.sqlite3",
         "lifecycle/pilot.sqlite3",
@@ -210,6 +234,7 @@ def audit(root: Path = ROOT) -> tuple[Counter[str], dict[int, tuple[Vacancy, Res
                         bool((data.get("description") or "").strip()),
                         str(at),
                         feed=True,
+                        sufficient=quality(data.get("description")) == "usable",
                     )
     directory = root / "wide/New-Grad-Positions.json"
     if directory.exists():
@@ -245,18 +270,157 @@ def safe(value: str) -> str:
     )
 
 
+def preview(r: Result) -> list[str]:
+    reasons = []
+    if r.classification in (Confidence.AMBIGUOUS, Confidence.NONE):
+        reasons.append(r.reason)
+    if r.candidates:
+        reasons.append("stale or unverified availability")
+        if not any(e.posting.sufficient for e in r.candidates):
+            reasons.append("insufficient or absent description")
+        if any(e.posting.manual for e in r.candidates):
+            reasons.append("manual archive")
+        if any(e.posting.automatic for e in r.candidates):
+            reasons.append("automatic archive")
+        if r.archived and not any(
+            e.posting.manual or e.posting.automatic for e in r.candidates
+        ):
+            reasons.append("other historical archive")
+        if r.applied:
+            reasons.append("application conflict")
+    return reasons
+
+
+def projections(
+    root: Path, results: dict[int, tuple[Vacancy, Result]]
+) -> dict[int, str]:
+    """Counterfactual only: never pass a historical observation to the live upgrade path."""
+    from job_scout import daily, storage
+    from job_scout.config import load_companies
+
+    files = [
+        root / f"{part}.toml" for part in ("profile", "search", "priority", "config")
+    ]
+    if not all(f.is_file() for f in files):
+        return {}
+    settings = daily.load_settings(
+        argparse.Namespace(profile=files[0], search=files[1], priority=files[2])
+    )
+    selected = {
+        (c.provider, c.board_id)
+        for c in load_companies(Path(__file__).with_name("web_boards.toml"))
+    }
+    selected.intersection_update(
+        (c.provider, c.board_id) for c in load_companies(files[3]) if not c.focused
+    )
+    out = {}
+    with (
+        closing(readonly(root / "job-scout.sqlite3")) as db,
+        closing(readonly(root / "web/leads.sqlite3")) as web,
+    ):
+        selected.intersection_update(
+            db.execute(
+                "SELECT source,board FROM sources WHERE status='active' AND mechanism='public_board' AND access='public' AND restrictions=''"
+            )
+        )
+        for i, (_, r) in results.items():
+            if r.classification not in (Confidence.STRONG, Confidence.CONFIRMED):
+                continue
+            e = r.candidates[0]
+            p = e.posting
+            if (
+                not p.ref.startswith("legacy/")
+                or p.applied
+                or p.manual
+                or not p.sufficient
+                or "compatible location" not in e.support
+            ):
+                continue
+            raw = db.execute(
+                "SELECT posting FROM jobs WHERE id=?", (int(p.ref.split("/")[1]),)
+            ).fetchone()
+            job = storage.restore(raw[0])
+            row = json.loads(
+                web.execute("SELECT fields FROM leads WHERE job_id=?", (i,)).fetchone()[
+                    0
+                ]
+            )
+            result = settings.assess(job)
+            group = (
+                result.queue.capitalize()
+                if result.queue in ("priority", "review")
+                else "Excluded"
+            )
+            if group != "Excluded":
+                group = row.get("Web queue") or group
+            coverage = (
+                "selected board"
+                if (job.source, job.board_id) in selected
+                else "outside current board list"
+            )
+            out[i] = f"{group} ({coverage})"
+    return out
+
+
 def main() -> None:
     cli = argparse.ArgumentParser(description=__doc__)
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--summary", action="store_true")
     mode.add_argument("--detailed", action="store_true")
+    cli.add_argument(
+        "--preview",
+        action="store_true",
+        help="Show hypothetical assessments from stored postings only",
+    )
     args = cli.parse_args()
     counts, results = audit()
     print(
-        f"Priority {counts['Priority']} | Review {counts['Review']} | Preliminary {len(results)}"
+        f"Priority {counts['Priority']} | Review {counts['Review']} | Limited Information {len(results)}"
     )
     totals = Counter(r.classification for _, r in results.values())
     print(" | ".join(f"{c.value}: {totals[c]}" for c in Confidence))
+    projected = projections(ROOT, results) if args.preview else {}
+    if args.preview:
+        with closing(readonly(ROOT / "web/leads.sqlite3")) as db:
+            saved = {
+                k: v
+                for k, v in db.execute("""SELECT job_id,json_extract(fields,'$."Enrichment confidence"')
+                FROM leads WHERE json_extract(fields,'$."Enrichment confidence"') IN ('high','confirmed') ORDER BY job_id""")
+            }
+        print("Stored assessments (including history):", dict(Counter(saved.values())))
+        if args.detailed:
+            for k, level in saved.items():
+                print("  Stored:", k, level)
+        blockers: Counter[str] = Counter(
+            {
+                k: 0
+                for k in (
+                    "missing employer",
+                    "application conflict",
+                    "manual archive",
+                    "automatic archive",
+                    "insufficient or absent description",
+                    "stale or unverified availability",
+                )
+            }
+        )
+        for q, r in results.values():
+            for label in preview(r):
+                blockers[label] += 1
+        print(
+            "Offline only. No current availability proof for confirmed or high enrichment."
+        )
+        print(
+            "Hypothetical if active and unique:",
+            {
+                label: sum(results[i][1].classification == c for i in projected)
+                for label, c in (
+                    ("confirmed", Confidence.CONFIRMED),
+                    ("high", Confidence.STRONG),
+                )
+            },
+        )
+        print("Overlapping evidence:", dict(blockers))
     for i, (q, r) in sorted(results.items()):
         flags = (" ARCHIVE" if r.archived else "") + (
             " APPLICATION" if r.applied else ""
@@ -264,6 +428,10 @@ def main() -> None:
         print(
             f"{i} | {safe(q.company)} | {safe(q.title)} | {safe(q.location)} | {r.classification} ({len(r.candidates)}){flags}"
         )
+        if args.preview:
+            print("  Offline reassessment withheld:", ", ".join(preview(r)))
+            if i in projected:
+                print("  Simulated if active and unique:", projected[i])
         if args.detailed:
             print(
                 "  Decision:",

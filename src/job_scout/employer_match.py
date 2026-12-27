@@ -47,6 +47,9 @@ class Posting:
     stale: bool = False
     archived: bool = False
     applied: bool = False
+    manual: bool = False
+    automatic: bool = False
+    sufficient: bool = False
 
 
 @dataclass(frozen=True)

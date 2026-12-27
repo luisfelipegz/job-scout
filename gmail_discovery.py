@@ -50,6 +50,8 @@ class Batch:
     links: dict[str, list[Alert]] = field(default_factory=dict)
     conflicts: set[str] = field(default_factory=set)
 
+    complete_boards: set[tuple[str, str]] = field(default_factory=set)
+
     def __post_init__(self) -> None:
         for cards in self.messages.values():
             for card in cards:
@@ -261,6 +263,8 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
     boards = [c for c in extra if (c.provider, c.board_id) in targets][:2]
     for company, feed in retrieve(boards):
         jobs, warning, _ = daily.scan(company, feed, Counter())
+        if not warning:
+            batch.complete_boards.add((company.provider, company.board_id))
         batch.errors += int(bool(warning))
         batch.extra.extend(
             job
@@ -319,6 +323,7 @@ def optional(
             [storage.restore(json.dumps(j)) for j in data["extra"]],
             recovered=[Alert(**r) for r in data.get("recovered", [])],
             conflicts=set(data.get("conflicts", [])),
+            complete_boards={(s, b) for s, b in data.get("complete_boards", [])},
         )
     except Exception:  # noqa: BLE001 - optional source must fail closed without logging content
         return Batch(issue="Gmail unavailable or timed out.", errors=1)
@@ -340,6 +345,7 @@ if __name__ == "__main__":
                     "examined": result.examined,
                     "errors": result.errors,
                     "extra": [asdict(j) for j in result.extra],
+                    "complete_boards": sorted(result.complete_boards),
                 },
                 default=lambda dt: dt.isoformat(),
             )

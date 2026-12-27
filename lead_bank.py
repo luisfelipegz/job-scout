@@ -186,8 +186,39 @@ def _strength(row: Lead) -> tuple[bool, bool, bool, bool]:
     )
 
 
+def archive_origin(row: Lead) -> str:
+    """Only explicit decisions establish a cross-source block."""
+    reason = row.get("Archive reason", "")
+    if (
+        reason in {"Applied", "Application history"}
+        or row.get("Lead status") == "Applied"
+    ):
+        return "application"
+    if reason in {"Not interested", "Dismissed by reviewer"} or (
+        reason == "Other"
+        and row.get("Archived UTC")
+        and row.get("Application queue") != "Archived"
+    ):
+        return "manual"
+    if reason in {"Confirmed closed", "Temporarily unavailable", "Expired"}:
+        return "automatic"
+    return "unknown"
+
+
+def protections(db: sqlite3.Connection, history: Submissions) -> Submissions:
+    protected = Submissions(history.links.copy(), history.roles.copy())
+    for (raw,) in db.execute("SELECT fields FROM leads"):
+        row = _values(json.loads(raw))
+        if is_archived(row) and archive_origin(row) in {"manual", "application"}:
+            protected.links.update(_posting_keys(row))
+            if pair := role(row["Employer"], row["Job title"]):
+                protected.roles.add(pair)
+    return protected
+
+
 def selection(db: sqlite3.Connection, history: Submissions) -> list[tuple[str, Lead]]:
     """Project visible roles without merging or rewriting any underlying records."""
+    history = protections(db, history)
     observations = _observations(db)
     rows: list[tuple[str, Lead]] = []
     winners: dict[tuple[str, str], int] = {}
@@ -255,7 +286,12 @@ def lead_group(lead: Lead) -> str | None:
     }
     queue = lead["Application queue"].strip()
     status = lead["Lead status"].strip()
-    if is_archived(lead) or status in {"Applied", "Dismissed"}:
+    if (
+        lead.get("Duplicate of")
+        or lead.get("Enrichment excluded")
+        or is_archived(lead)
+        or status in {"Applied", "Dismissed"}
+    ):
         return None
     group = (
         tiers.get(queue, "Unclassified")
@@ -594,7 +630,10 @@ def lead_entry(lead: Lead, group: str) -> tuple[str, str]:
             in lead.get("_display_sources", lead.get("Discovery sources", "")).split()
         ):
             badge += f" :gray-badge[{source}]"
-    if lead.get("Evaluation") == "preliminary":
+    if (
+        lead.get("Evaluation") == "preliminary"
+        or lead.get("Enrichment confidence") == "high"
+    ):
         badge += " :orange-badge[Limited Information]"
     details = {
         "Position": position,
@@ -647,6 +686,14 @@ def run_discovery() -> str:
     if "neural" in result:
         message += f" · New leads scored: {result['neural']} · Neural fallbacks: {result['fallbacks']}"
         message += f" · Existing leads scored: {result['existing_scored']} · Existing fallbacks: {result['existing_fallbacks']}"
+    if "reconsidered" in result:
+        message += (
+            f" · Archives reconsidered: {result['reconsidered']} ({result['reopened']} reopened)"
+            f" · Existing enriched: {result['enriched']} · Reassessed: {result['reassessed']}"
+            f" · Updated leads scored: {result['updated_scored']} · Updated fallbacks: {result['updated_fallbacks']}"
+            f" · Preliminary skipped: {result['preliminary_skipped']} · Inputs unavailable: {result['inputs_unavailable']}"
+            f" · Inference failures: {result['inference_failures']}"
+        )
     if result["errors"]:
         message += " · Errors: " + "; ".join(result["errors"])
     return message

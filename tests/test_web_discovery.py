@@ -137,7 +137,16 @@ def test_live_path_offline(files: tuple[Path, Path, Path]) -> None:
         "neural": 0,
         "fallbacks": 2,
         "existing_scored": 0,
-        "existing_fallbacks": 1,
+        "existing_fallbacks": 0,
+        "inputs_unavailable": 1,
+        "preliminary_skipped": 0,
+        "inference_failures": 2,
+        "reconsidered": 0,
+        "reopened": 0,
+        "enriched": 0,
+        "reassessed": 0,
+        "updated_scored": 0,
+        "updated_fallbacks": 0,
         "errors": [],
     }
     groups = queues(leads)
@@ -973,7 +982,9 @@ def test_preliminary_progression(files: tuple[Path, Path, Path]) -> None:
         "date",
         "linkedin",
         "https://jobs.lever.co/example/one",
-        "Research Scientist",
+        JOB.title,
+        JOB.company,
+        "New York",
     )
 
     def batch() -> Batch:
@@ -1002,9 +1013,9 @@ def test_preliminary_progression(files: tuple[Path, Path, Path]) -> None:
     update_lead(
         lead_db,
         queues(lead_db)["Review"][-1],
-        company="Edited",
-        position="Edited role",
-        location="NY",
+        company="ACME",
+        position=JOB.title,
+        location="New York",
         url=original["Application URL"],
         cv="ML",
         group="Priority",
@@ -1012,7 +1023,7 @@ def test_preliminary_progression(files: tuple[Path, Path, Path]) -> None:
         concerns="Manual",
     )
     with patch("gmail_discovery.optional", return_value=batch()):
-        summary = scan(files, replace(SECOND, job_id="one"))
+        summary = scan(files, replace(JOB, description=JOB.description * 3))
     assert (
         summary["gmail_enriched"] == 1
         and not summary["priority"]
@@ -1021,19 +1032,19 @@ def test_preliminary_progression(files: tuple[Path, Path, Path]) -> None:
     full = queues(lead_db)["Priority"][0]
     assert (
         full["Job Scout ID"] == original["Job Scout ID"]
-        and full["Original description"] == JOB.description
+        and full["Original description"] == JOB.description * 3
     )
     assert (
         full["Web queue"] == "Priority"
         and full["Notes"] == "keep notes"
         and full["Qualification check"] == "Manual"
     )
-    assert full["Employer"] == "Edited" and full["Fit rating"] == RATINGS[0]
+    assert full["Employer"] == "ACME" and full["Fit rating"] == RATINGS[0]
     label = lead_entry(full, "Priority")[0]
     assert (
         "Website" in label and "Email" in label and "Limited Information" not in label
     )
-    assert scan(files, JOB)["known"] == 1
+    assert scan(files, replace(JOB, description=JOB.description * 3))["known"] == 1
 
 
 def test_email_only_upgrade_and_cross_source(files: tuple[Path, Path, Path]) -> None:
@@ -1564,3 +1575,453 @@ def test_v4_registry_counts_and_conflict_recovery(files, capsys):
     assert counts["conflicting_references"] == 1 and counts["missing_locations"] == 3
     inspect(path, latest=True)
     assert "secret-" not in capsys.readouterr().out
+
+
+def _preliminary(files, url="https://www.linkedin.com/jobs/view/88888"):
+    from gmail_alerts import Alert
+    from lead_recovery import partial_lead, sources
+
+    card = Alert("msg", "date", "linkedin", url, JOB.title, JOB.company, "New York")
+    row = partial_lead(card, -50, "Review")
+    sources(row, cards=[card])
+    row.update({"Notes": "retain", "Fit rating": RATINGS[1]})
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute("INSERT INTO leads VALUES(-50,?,NULL)", (json.dumps(row),))
+    return row
+
+
+def _saved(files):
+    with closing(worker.readonly(files[2])) as db:
+        return json.loads(
+            db.execute("SELECT fields FROM leads WHERE job_id=-50").fetchone()[0]
+        )
+
+
+def test_high_confidence_progression(files):
+    from lead_bank import lead_entry
+
+    old = _preliminary(files)
+    job = replace(JOB, description=JOB.description * 3)
+    result = scan(files, job)
+    assert (
+        result["enriched"] == 1
+        and result["neural"] == result["preliminary_skipped"] == 0
+    )
+    row = _saved(files)
+    assert row["Enrichment confidence"] == "high"
+    assert row["Evaluation"] == "full" and row["Application queue"] == "High priority"
+    assert (
+        row["Application URL"] == old["Application URL"]
+        and row["Employer URL"] == job.url
+    )
+    for k in ("Notes", "Fit rating", "Job Scout ID", "Gmail alerts", "Alert defaults"):
+        assert row[k] == old[k]
+    label = lead_entry(row, "Priority")[0]
+    assert all(s in label for s in ("Limited Information", "Website", "Email"))
+    with patch.object(daily.Settings, "assess", side_effect=AssertionError) as assess:
+        scan(files, job)
+        assess.assert_not_called()
+    assert row == _saved(files)
+    changed = replace(
+        job, description=job.description + " Additional scientific responsibilities."
+    )
+    scan(files, changed)
+    updated = _saved(files)
+    assert updated["Original description"] == changed.description
+    assert updated["Enrichment confidence"] == "high"
+    with closing(sqlite3.connect(files[2])) as db, db:
+        updated["Application URL"] = job.url
+        db.execute("UPDATE leads SET fields=? WHERE job_id=-50", (json.dumps(updated),))
+    scan(files, changed)
+    confirmed = _saved(files)
+    assert confirmed["Enrichment confidence"] == "confirmed"
+    assert confirmed["Original discovery URL"] == old["Application URL"]
+    assert "Limited Information" not in lead_entry(confirmed, "Priority")[0]
+    with closing(worker.readonly(files[2])) as db:
+        assert db.execute("SELECT count(*) FROM leads WHERE job_id<0").fetchone() == (
+            1,
+        )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "short",
+        "conflict",
+        "degree",
+        "year",
+        "location",
+        "stale",
+        "competing",
+        "application",
+        "failure",
+    ],
+)
+def test_enrichment_withheld(files, case):
+    old = _preliminary(files)
+    job = replace(JOB, description=JOB.description * 3)
+    if case == "missing":
+        job = replace(job, location=None)
+    if case == "short":
+        job = JOB
+    if case == "conflict":
+        job = replace(job, title="Senior " + JOB.title)
+    if case == "degree":
+        job = replace(job, title=JOB.title + " - PhD")
+    if case == "year":
+        job = replace(job, title=JOB.title + " 2027")
+    if case == "location":
+        job = replace(job, location="London")
+    if case == "application":
+        with closing(sqlite3.connect(files[1])) as db, db:
+            db.execute(
+                "UPDATE applications SET company=?,position=?", (job.company, job.title)
+            )
+    more = (
+        [replace(job, job_id="other", url="https://example.org/other")]
+        if case == "competing"
+        else []
+    )
+    if case == "failure":
+        with patch.object(daily.Settings, "assess", side_effect=ValueError):
+            scan(files, job)
+    else:
+        scan(files, job, *more, failed=case == "stale")
+    assert _saved(files) == old
+
+
+def test_enrichment_only_confirmation_and_neural_fallback(files):
+    from gmail_discovery import Batch
+    from lead_bank import lead_entry
+
+    old = _preliminary(files, JOB.url)
+    job = replace(JOB, description=JOB.description * 3)
+    extra = Batch(extra=[job], complete_boards={(job.source, job.board_id)})
+    with (
+        patch("gmail_discovery.optional", return_value=extra),
+        patch.object(
+            worker.web_shadow,
+            "batch",
+            return_value=[worker.web_shadow.metadata("timeout")],
+        ),
+    ):
+        scan(files)
+    saved = _saved(files)
+    assert saved["Enrichment confidence"] == "confirmed" and saved["Technical fit"]
+    assert saved["Discovery sources"] == old["Discovery sources"] == "Email"
+    assert "Limited Information" not in lead_entry(saved, "Priority")[0]
+    assert json.loads(saved["Neural shadow"])["fallback"] == "timeout"
+
+
+def test_enrichment_rolls_back(files):
+    old = _preliminary(files)
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute("""CREATE TRIGGER stop BEFORE UPDATE ON leads WHEN NEW.job_id=-50
+            BEGIN SELECT RAISE(ABORT,'rollback'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        scan(files, replace(JOB, description=JOB.description * 3))
+    assert _saved(files) == old
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Not interested",
+        "Other",
+        "Dismissed by reviewer",
+        "Applied",
+        "Temporarily unavailable",
+        "Confirmed closed",
+        "Unknown history",
+    ],
+)
+def test_cross_source_archive_policy(files, reason):
+    old = _preliminary(files)
+    archived = old | {
+        "Archive reason": reason,
+        "Archived UTC": "2026-01-01",
+        "Job title": JOB.title + " (USA)",
+    }
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute(
+            "UPDATE leads SET fields=? WHERE job_id=-50", (json.dumps(archived),)
+        )
+    scan(files, JOB)
+    expected = reason in {
+        "Temporarily unavailable",
+        "Confirmed closed",
+        "Unknown history",
+    }
+    assert bool(queues(files[2], files[1])["Priority"]) == expected
+    assert _saved(files) == archived
+    scan(files, SECOND)
+    assert any(
+        r["Job title"] == SECOND.title
+        for g in queues(files[2], files[1]).values()
+        for r in g
+    )
+
+
+def test_reopened_same_url_once(files):
+    old = _preliminary(files, JOB.url)
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute(
+            "UPDATE leads SET fields=? WHERE job_id=-50",
+            (json.dumps(old | {"Archive reason": "Confirmed closed"}),),
+        )
+    result = scan(files, JOB)
+    assert result["priority"] == 0 and result["reopened"] == result["reconsidered"] == 1
+    assert scan(files, JOB)["reopened"] == 0
+    row = _saved(files)
+    assert (
+        json.loads(row["Prior automatic archive"])["Archive reason"]
+        == "Confirmed closed"
+    )
+    assert row["Notes"] == old["Notes"] and row["Fit rating"] == old["Fit rating"]
+    assert [r["Job Scout ID"] for r in queues(files[2])["Priority"]] == ["-50"]
+
+
+def test_unsuitable_enrichment_preserves_record(files):
+    old = _preliminary(files)
+    job = replace(
+        JOB, description=JOB.description * 3 + " We do not offer visa sponsorship."
+    )
+    scan(files, job)
+    row = _saved(files)
+    assert row["Enrichment excluded"] == "yes"
+    assert row["Fit rating"] == old["Fit rating"] and not row["Archive reason"]
+    assert all(
+        r["Job Scout ID"] != "-50"
+        for g in queues(files[2], files[1]).values()
+        for r in g
+    )
+
+
+def test_downgrade_respects_override(files):
+    _preliminary(files)
+    job = replace(JOB, description=JOB.description * 3)
+    scan(files, job)
+    assess = daily.Settings.assess
+
+    def review(settings, job):
+        return replace(
+            assess(settings, job), queue="review", reason="Verify experience"
+        )
+
+    with patch.object(daily.Settings, "assess", review):
+        scan(files, replace(job, description=job.description + " More research."))
+        assert _saved(files)["Application queue"] == "Worth reviewing"
+        assert _saved(files)["Qualification check"] == "Verify experience"
+        with closing(sqlite3.connect(files[2])) as db, db:
+            db.execute(
+                """UPDATE leads SET fields=json_set(fields,'$."Web queue"','Priority') WHERE job_id=-50"""
+            )
+        scan(files, replace(job, description=job.description + " More analysis."))
+        assert queues(files[2], files[1])["Priority"][0]["Job Scout ID"] == "-50"
+
+
+def test_partial_feed_cannot_prove_uniqueness(files):
+    old = _preliminary(files)
+    job = replace(JOB, description=JOB.description * 3)
+    with patch.object(
+        worker,
+        "retrieve",
+        return_value=[(COMPANY, FetchResult((job,), "partial", 2, 1))],
+    ):
+        settings = daily.load_settings(
+            argparse.Namespace(
+                profile=ROOT / "examples/profile.example.toml",
+                search=ROOT / "examples/search.example.toml",
+                priority=None,
+            )
+        )
+        worker.discover(*files, [COMPANY], settings)
+    assert old == _saved(files)
+
+
+def test_manual_archive_hides_existing_cross_source_copy(files):
+    old = _preliminary(files)
+    other = old | {
+        "Job Scout ID": "-51",
+        "Application URL": JOB.url,
+        "Source keys": "[]",
+        "Job title": JOB.title + " (U.S.)",
+        "Location": "Elsewhere",
+    }
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute("INSERT INTO leads VALUES(-51,?,NULL)", (json.dumps(other),))
+    archive_lead(files[2], old, "Not interested")
+    assert not any(
+        r["Job Scout ID"] == "-51" for r in queues(files[2], files[1])["Review"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "body", "employment"),
+    [
+        ("Quant Researcher 2027", "Class of 2026", ""),
+        ("Research Scientist PhD", "Master's only", ""),
+        ("Full-time ML Researcher", "Research", "Contract"),
+    ],
+)
+def test_explicit_employer_conflicts(title, body, employment):
+    assert worker.enrichment.conflicting_details(
+        {"Job title": title},
+        replace(JOB, title=title, description=body, employment_type=employment),
+    )
+
+
+@pytest.mark.parametrize(
+    "reason", ["Temporarily unavailable", "Expired", "Not interested", "Applied"]
+)
+def test_feed_presence_does_not_reopen(files, reason):
+    old = _preliminary(files, JOB.url)
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute(
+            "UPDATE leads SET fields=? WHERE job_id=-50",
+            (json.dumps(old | {"Archive reason": reason}),),
+        )
+    for _ in range(2):
+        result = scan(files, JOB)
+        assert result["reconsidered"] == result["priority"] == result["review"] == 0
+    assert _saved(files)["Archive reason"] == reason
+    with closing(worker.readonly(files[2])) as db:
+        assert db.execute("select count(*) from leads").fetchone() == (5,)
+
+
+def test_verified_availability_requires_normal_screening(files):
+    old = _preliminary(files, JOB.url)
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute(
+            "UPDATE leads SET fields=? WHERE job_id=-50",
+            (
+                json.dumps(
+                    old
+                    | {
+                        "Archive reason": "Temporarily unavailable",
+                        "Archived UTC": "2026-01-01",
+                    }
+                ),
+            ),
+        )
+    check = {"-50": {"state": "Active", "checked": "2026-01-02", "url": JOB.url}}
+    with patch.object(worker.web_archives, "checks", return_value=check):
+        result = scan(
+            files,
+            replace(
+                JOB,
+                location="Paris, France",
+                description="French citizenship required.",
+            ),
+        )
+        assert result["reconsidered"] == 1 and result["reopened"] == 0
+        assert _saved(files)["Archive reason"] == "Temporarily unavailable"
+        assert scan(files, JOB)["reopened"] == 1
+        assert scan(files, JOB)["reopened"] == 0
+
+
+def test_archive_skip_and_failure_counters(files):
+    _preliminary(files)
+    result = scan(files)
+    assert result["preliminary_skipped"] == 1
+    assert result["existing_fallbacks"] == result["inference_failures"] == 0
+    assert worker.inference_failure(json.dumps({"fallback": "shadow timeout"}))
+    assert not worker.inference_failure(
+        json.dumps({"fallback": "no qualification groups"})
+    )
+
+
+def test_reconcile_copy_only(files):
+    from dataclasses import asdict
+
+    import archive_reconciliation as audit
+
+    scan(files, JOB)
+    settings = daily.load_settings(
+        argparse.Namespace(
+            profile=ROOT / "examples/profile.example.toml",
+            search=ROOT / "examples/search.example.toml",
+            priority=None,
+        )
+    )
+    history = worker.Submissions.load(files[1])
+    with (
+        closing(worker.readonly(files[2])) as src,
+        closing(sqlite3.connect(":memory:")) as db,
+        closing(sqlite3.connect(":memory:")) as legacy,
+    ):
+        src.backup(db)
+        legacy.execute("CREATE TABLE jobs(id,source,board,external_id,posting)")
+        legacy.execute(
+            "INSERT INTO jobs VALUES(55,'lever','example','one',?)",
+            (json.dumps(asdict(JOB)),),
+        )
+        original = json.loads(
+            db.execute("SELECT fields FROM leads WHERE job_id=-1").fetchone()[0]
+        )
+        old = original | {
+            "Job Scout ID": "55",
+            "Archive reason": "Temporarily unavailable",
+            "Checked UTC": "2020-01-01",
+            "Archived UTC": "2020-01-02",
+            "Application queue": "Archived",
+        }
+        db.execute("INSERT INTO leads VALUES(55,?,NULL)", (json.dumps(old),))
+        db.commit()
+        evidence = {
+            "55": {
+                "state": old["Archive reason"],
+                "url": JOB.url,
+                "detail": "HTTP 403 / feed present",
+                "checked": old["Checked UTC"],
+            }
+        }
+        findings = audit.preview(db, legacy, history, settings, evidence)
+        assert len(findings) == 1 and findings[0].action == "suppress"
+        with pytest.raises(ValueError, match="in-memory"):
+            audit.reconcile_copy(src, findings)
+        with db:
+            db.execute(
+                "UPDATE leads SET fields=? WHERE job_id=-1",
+                (json.dumps(original | {"Notes": "keep"}),),
+            )
+        assert (
+            audit.preview(db, legacy, history, settings, evidence)[0].action
+            == "inspect"
+        )
+        with pytest.raises(ValueError, match="Stale"):
+            audit.reconcile_copy(db, findings)
+        with db:
+            db.execute(
+                "UPDATE leads SET fields=? WHERE job_id=-1", (findings[0].snapshots[1],)
+            )
+        assert audit.reconcile_copy(db, findings) == 1
+        assert audit.reconcile_copy(db, findings) == 0 and not audit.preview(
+            db, legacy, history, settings, evidence
+        )
+        assert (
+            json.loads(
+                db.execute("SELECT fields FROM leads WHERE job_id=55").fetchone()[0]
+            )
+            == old
+        )
+        saved = json.loads(
+            db.execute("SELECT fields FROM leads WHERE job_id=-1").fetchone()[0]
+        )
+        assert original.items() <= saved.items() and saved["Duplicate of"] == "55"
+
+
+def test_submitted_role_blocks_confirmed_return(files):
+    old = _preliminary(files, JOB.url)
+    with closing(sqlite3.connect(files[2])) as db, db:
+        db.execute(
+            "UPDATE leads SET fields=? WHERE job_id=-50",
+            (json.dumps(old | {"Archive reason": "Confirmed closed"}),),
+        )
+    with closing(sqlite3.connect(files[1])) as db, db:
+        db.execute(
+            "UPDATE applications SET company=?,position=?", (JOB.company, JOB.title)
+        )
+    assert scan(files, JOB)["reconsidered"] == 0
+    assert _saved(files)["Archive reason"] == "Confirmed closed"

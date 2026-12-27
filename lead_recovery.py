@@ -107,7 +107,11 @@ def sources(
         row["Gmail alerts"] = json.dumps(list(merged.values()))
     if row.get("Gmail alerts"):
         current.add("Email")
-    elif row.get("Source") in DIRECT and row.get("Source job ID"):
+    elif (
+        not row.get("Enrichment confidence")
+        and row.get("Source") in DIRECT
+        and row.get("Source job ID")
+    ):
         current.add("Website")
     if current:
         row["Discovery sources"] = " ".join(
