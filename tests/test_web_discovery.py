@@ -1092,7 +1092,7 @@ def test_recover_once(files: tuple[Path, Path, Path]) -> None:
         result = collect(files[0].parent, dbpath, [])
         check.assert_called_once_with(files[0].parent, {"abc"})
     with closing(sqlite3.connect(dbpath)) as db:
-        assert db.execute("SELECT parser FROM gmail_messages").fetchone() == (3,)
+        assert db.execute("SELECT parser FROM gmail_messages").fetchone() == (4,)
         assert db.execute("SELECT count(*) FROM leads").fetchone() == (5,)
     with patch("gmail_discovery.optional", return_value=result):
         assert scan(files)["review"] == 0
@@ -1128,7 +1128,7 @@ def test_website_first_archived_and_backfill(files: tuple[Path, Path, Path]) -> 
         assert db.execute("select count(*) from leads").fetchone() == (5,)
 
 
-def test_parser_v3_replaces_shifted_fields_once(files, capsys):
+def test_parser_v4_replaces_shifted_fields_once(files, capsys):
     from dataclasses import asdict
 
     from gmail_alerts import Alert
@@ -1170,7 +1170,7 @@ def test_parser_v3_replaces_shifted_fields_once(files, capsys):
         row["employer"],
         row["location"],
         row["parser"],
-    ) == ("1234567", good.title, "Example", "", 3)
+    ) == ("1234567", good.title, "Example", "", 4)
     assert row["outcome"].startswith("preliminary ")
     with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as fetch:
         again = collect(legacy.parent, path, [])
@@ -1381,3 +1381,186 @@ def test_two_requisitions_one_visible_role(files):
             json.loads(raw)["Source requisition ID"]
             for (raw,) in db.execute("SELECT fields FROM leads WHERE job_id<0")
         } == {"R1", "R2"}
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["submitted", "different", "manual", "archived", "conflict", "metadata", "missing"],
+)
+def test_v4_repair(files, case, capsys):
+    from dataclasses import asdict
+
+    from gmail_alerts import Alert
+    from gmail_diagnostics import inspect
+    from gmail_discovery import collect, reference
+    from lead_recovery import partial_lead, sources
+
+    legacy, apps, path = files
+    url = "https://www.linkedin.com/jobs/view/123456"
+    old = Alert(
+        "private-id",
+        "date",
+        "linkedin",
+        url,
+        "Quantitative Researcher",
+        "Old",
+        "Chicago",
+    )
+    if case == "metadata":
+        old = replace(old, employer="", location="")
+    incorrect = (
+        old
+        if case == "metadata"
+        else replace(
+            old, title="Jobs similar to Applied Researcher", employer="Other", parser=3
+        )
+    )
+    row = partial_lead(old, -1, "Review")
+    sources(row, cards=[old])
+    if case in ("manual", "metadata"):
+        row.update(
+            {"Notes": "retain", "Fit rating": "3/3 Strong Fit", "Web queue": "Review"}
+        )
+    if case == "archived":
+        row["Archive reason"] = "Other"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""CREATE TABLE gmail_messages(message_id TEXT PRIMARY KEY,parser INTEGER);
+           INSERT INTO gmail_messages VALUES('private-id',3);
+           CREATE TABLE gmail_postings(posting_key TEXT PRIMARY KEY,evidence TEXT,outcome TEXT);""")
+        db.execute("INSERT INTO leads VALUES(-1,?,NULL)", (json.dumps(row),))
+        db.execute(
+            "INSERT INTO gmail_postings VALUES(?,?,?)",
+            (
+                reference(url),
+                json.dumps({old.message: asdict(incorrect)}),
+                "preliminary -1",
+            ),
+        )
+    corrected = replace(
+        old,
+        title="Research Scientist" if case != "metadata" else old.title,
+        employer="Other",
+        location="Boston",
+        parser=4,
+        conflict=case == "conflict",
+    )
+    if case == "missing":
+        corrected = replace(corrected, title="", employer="")
+    if case == "submitted":
+        with closing(sqlite3.connect(apps)) as db, db:
+            db.execute(
+                "UPDATE applications SET company=?,position=?,stage='Rejected'",
+                (corrected.employer, corrected.title),
+            )
+    before = apps.read_bytes()
+    with patch(
+        "gmail_discovery.scan", return_value=({old.message: [corrected]}, 1, 0)
+    ) as fetch:
+        batch = collect(legacy.parent, path, [])
+        assert fetch.call_args.kwargs["retry"] == (old.message,)
+    with patch("gmail_discovery.optional", return_value=batch):
+        scan(files)
+    with closing(worker.readonly(path)) as db:
+        saved = json.loads(
+            db.execute("SELECT fields FROM leads WHERE job_id=-1").fetchone()[0]
+        )
+        assert db.execute("SELECT count(*) FROM leads").fetchone() == (5,)
+        evidence = json.loads(
+            db.execute("SELECT evidence FROM gmail_postings").fetchone()[0]
+        )
+        assert evidence[old.message]["history"][0]["title"] == incorrect.title
+        assert json.loads(saved["Gmail alerts"])[0]["title"] == old.title
+    visible = [
+        r
+        for group in queues(path, apps).values()
+        for r in group
+        if r["Job Scout ID"] == "-1"
+    ]
+    assert bool(visible) == (case in ("different", "metadata"))
+    assert saved["Application URL"] == url and apps.read_bytes() == before
+    if case in ("manual", "archived", "conflict", "missing"):
+        assert saved["Employer"] == old.employer and saved["Job title"] == old.title
+    else:
+        assert saved["Employer"] == "Other" and saved["Location"] == "Boston"
+    if case in ("manual", "metadata"):
+        assert saved["Notes"] == "retain" and saved["Fit rating"] == row["Fit rating"]
+    snapshot = path.read_bytes()
+    counts = inspect(path, latest=True, summary=True)["counts"]
+    assert counts["extracted_references"] == counts["unique_posting_ids"] == 1
+    assert counts["application_duplicates"] == int(case == "submitted")
+    assert "private-id" not in capsys.readouterr().out
+    with patch("gmail_discovery.scan", return_value=({}, 0, 0)) as fetch:
+        assert not collect(legacy.parent, path, []).links
+        fetch.assert_called_once_with(legacy.parent, {old.message})
+    assert snapshot == path.read_bytes()
+
+
+def test_v4_registry_counts_and_conflict_recovery(files, capsys):
+    from dataclasses import asdict
+
+    from gmail_alerts import Alert
+    from gmail_diagnostics import inspect
+    from gmail_discovery import collect, reference
+
+    legacy, _, path = files
+    first = Alert(
+        "secret-a",
+        "date",
+        "linkedin",
+        "https://www.linkedin.com/jobs/view/11111",
+        "Jobs similar to ML Engineer",
+        "Acme",
+        parser=3,
+    )
+    second = replace(first, message="secret-b", title="ML Engineer", employer="")
+    third = replace(
+        first,
+        message="secret-c",
+        url=first.url + "2",
+        title="Research Scientist",
+        conflict=True,
+    )
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""CREATE TABLE gmail_messages(message_id TEXT PRIMARY KEY,parser INTEGER);
+            CREATE TABLE gmail_postings(posting_key TEXT PRIMARY KEY,evidence TEXT,outcome TEXT);""")
+        for cards, outcome in [
+            ([first, second], "known"),
+            ([third], "Conflicting extraction evidence"),
+        ]:
+            db.executemany(
+                "INSERT INTO gmail_messages VALUES(?,3)", [(c.message,) for c in cards]
+            )
+            db.execute(
+                "INSERT INTO gmail_postings VALUES(?,?,?)",
+                (
+                    reference(cards[0].url),
+                    json.dumps({c.message: asdict(c) for c in cards}),
+                    outcome,
+                ),
+            )
+    old = inspect(path, summary=True)["counts"]
+    assert old["extracted_references"] == old["conflicting_references"] == 3
+    assert old["unique_conflicting_posting_ids"] == 2 and old["invalid_titles"] == 1
+    assert (
+        inspect(path, latest=True, summary=True)["counts"]["extracted_references"] == 0
+    )
+    fresh = [
+        replace(first, title="ML Engineer", parser=4),
+        replace(second, parser=4),
+        replace(third, parser=4, employer="", conflict=False),
+    ]
+    with patch(
+        "gmail_discovery.scan", return_value=({c.message: [c] for c in fresh}, 3, 0)
+    ):
+        batch = collect(legacy.parent, path, [])
+    assert batch.conflicts == {reference(third.url)}
+    with patch("gmail_discovery.optional", return_value=batch):
+        result = scan(files)
+    assert result["gmail_conflicts"] == 1
+    counts = inspect(path, latest=True, summary=True)["counts"]
+    assert counts["extracted_references"] == counts["superseded_observations"] == 3
+    assert counts["unique_posting_ids"] == counts["missing_employers"] == 2
+    assert counts["resolved_conflicts"] == counts["unique_conflicting_posting_ids"] == 1
+    assert counts["conflicting_references"] == 1 and counts["missing_locations"] == 3
+    inspect(path, latest=True)
+    assert "secret-" not in capsys.readouterr().out

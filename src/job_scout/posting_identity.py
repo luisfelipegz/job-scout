@@ -40,6 +40,13 @@ def name(company: str, title: str) -> tuple[str, str]:
 
 def role(company: str, title: str) -> tuple[str, str] | None:
     """Conservative Web recommendation key. Never compare incomplete pairs."""
+    # Match before name() strips punctuation so bare US and specializations survive.
+    title = re.sub(
+        r"\(\s*(?:USA?|United\s+States|U\s*\.\s*S\s*\.(?:\s*A\s*\.)?)\s*\)\s*\Z",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    )
     employer, position = name(company, title)
     employer = re.sub(
         r" (?:incorporated|inc|corporation|corp|llc|l l c|ltd|limited|llp|l l p|gmbh)$",

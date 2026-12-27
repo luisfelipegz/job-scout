@@ -4,7 +4,7 @@ import base64
 import re
 import time
 import tomllib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.header import decode_header, make_header
 from email.utils import getaddresses
@@ -18,8 +18,9 @@ import httpx
 import gmail_auth
 from job_scout.expansion.alerts import marketplace
 from job_scout.expansion.intake import resolve
+from job_scout.posting_identity import name, role
 
-PARSER = 3
+PARSER = 4
 CONFIG = Path(__file__).with_suffix(".toml")
 API = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 DOMAINS = {
@@ -46,6 +47,8 @@ class Alert:
     seniority: str = ""
     conflict: bool = False
     parser: int = 0
+    alternatives: dict[str, list[str]] = field(default_factory=dict)
+    invalid_reason: str = ""
 
 
 def domain(host: str, root: str) -> bool:
@@ -112,6 +115,11 @@ def posting(link: str, platform: str, *, wrapped: bool = False) -> str:
     return ""
 
 
+HEADING = re.compile(
+    r"(?i)^(?:[\W_]*)(?:more |other |recommended |\d+ )?(?:jobs?|positions?|roles?|opportunities) "
+    r"(?:similar to|like|related to|based on|matching|recommended for|you (?:may|might)|for you)\b"
+)
+WORKPLACE = re.compile(r"(?i)\b(?:remote|hybrid|on[- ]?site)\b")
 NOISE = re.compile(
     r"(?i)^(?:view (?:all|more|jobs?|details|posting|profile|in browser)|see (?:all|more|job)|apply(?: now| here| on linkedin)?|easy apply|"
     r"click here|details|save job|unsubscribe|manage|tracking|privacy|job alerts?|jobs (?:for|you)|edit alert|see how you compare|posted on|"
@@ -131,6 +139,7 @@ def valid_title(text: str) -> bool:
     return (
         len(text) <= 180
         and any(c.isalpha() for c in text)
+        and not HEADING.match(text)
         and not NOISE.match(text)
         and not LABEL.match(text)
         and not re.search(
@@ -140,30 +149,72 @@ def valid_title(text: str) -> bool:
     )
 
 
+def _assign(card: Alert, key: str, value: str) -> None:
+    value = " ".join(value.split())
+    if not value or len(value) > 250 or re.search(r"(?i)https?://|@|utm_|trk=", value):
+        return
+    if key == "title" and not valid_title(value):
+        if not card.title:
+            card.invalid_reason = (
+                "section heading" if HEADING.match(value) else "invalid title"
+            )
+        return
+    previous = getattr(card, key)
+    if not previous:
+        setattr(card, key, value)
+        if key == "title":
+            card.invalid_reason = ""
+        return
+    if key not in ("employer", "title", "location"):
+        return
+    if key == "location":
+        # A workplace mode alone can complement a city but never replace it.
+        def split_location(v: str) -> tuple[str, str]:
+            match = WORKPLACE.search(v)
+            return name("", WORKPLACE.sub("", v))[1], match[0].lower().replace(
+                "-", ""
+            ).replace(" ", "") if match else ""
+
+        city, mode = split_location(previous)
+        other, style = split_location(value)
+        if (not city or not other or city == other) and (
+            not mode or not style or mode == style
+        ):
+            if (not city and other) or (not mode and style):
+                if (not city and not style) or (not other and not mode):
+                    setattr(
+                        card,
+                        key,
+                        f"{value if other else previous} ({previous if other else value})",
+                    )
+                else:
+                    setattr(card, key, value)
+            return
+    elif key == "employer":
+        if role(previous, "role") == role(value, "role"):
+            return
+    elif name("", previous) == name("", value):
+        return
+    card.conflict = True
+    options = card.alternatives.setdefault(key, [previous])
+    if value not in options and len(options) < 5:
+        options.append(value)
+
+
 def combine(cards: list[Alert]) -> Alert:
-    """First reliable value wins. A disagreement blocks use of the whole identity."""
-    result = replace(cards[0], title="")
+    """Keep structured evidence first. Blanks and headings cannot contradict a title."""
+    first = cards[0]
+    result = Alert(
+        first.message, first.date, first.platform, first.url, parser=first.parser
+    )
     for card in cards:
         result.conflict |= card.conflict
-        for field in (
-            "title",
-            "employer",
-            "location",
-            "salary",
-            "seniority",
-            "snippet",
-        ):
-            value = getattr(card, field)
-            if not value or (field == "title" and not valid_title(value)):
-                continue
-            previous = getattr(result, field)
-            if not previous:
-                setattr(result, field, value)
-            elif (
-                field in ("title", "employer", "location")
-                and previous.casefold() != value.casefold()
-            ):
-                result.conflict = True
+        if card.invalid_reason and not result.title:
+            result.invalid_reason = card.invalid_reason
+        for key in ("title", "employer", "location", "salary", "seniority", "snippet"):
+            _assign(result, key, getattr(card, key))
+            for value in card.alternatives.get(key, []):
+                _assign(result, key, value)
     return result
 
 
@@ -177,6 +228,9 @@ class Links(HTMLParser):
         self.skip = ""
         self.href: str | None = None
         self.label: list[str] = []
+        self.accessible = ""
+        self.company_link = False
+        self.link_field = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in ("style", "script", "template", "nav", "footer"):
@@ -187,7 +241,19 @@ class Links(HTMLParser):
             self.label.append("\n")
             return
         if tag == "a":
-            self.href = posting(dict(attrs).get("href") or "", self.platform)
+            attrs_map = dict(attrs)
+            href = attrs_map.get("href") or ""
+            self.href = posting(href, self.platform)
+            self.company_link = "/company/" in href
+            match = re.search(
+                r"(?:^|[-_ ])(company|employer|location)(?:[-_ ]|$)",
+                attrs_map.get("class") or "",
+                re.IGNORECASE,
+            )
+            self.link_field = match[1] if match else ""
+            self.accessible = (
+                attrs_map.get("aria-label") or attrs_map.get("title") or ""
+            )
             self.label = []
         elif tag in ("li", "article", "hr", "tr") or (
             tag == "div"
@@ -216,12 +282,44 @@ class Links(HTMLParser):
                 if v.strip()
             )
             if self.href:
-                if label and valid_title(label.splitlines()[0]):
+                info = re.sub(
+                    r"(?i)^(?:view|open) (?:job|position)(?: details)?(?: for|:)?\s+",
+                    "",
+                    self.accessible,
+                ).strip()
+                if (
+                    info
+                    and valid_title(info)
+                    and (
+                        re.search(r"(?i) at | · | • ", info)
+                        or (not valid_title(label) and info != self.accessible)
+                    )
+                ):
+                    self.lines.extend(["\n---\n", self.href, "\n", info, "\n"])
+                if self.link_field and label:
+                    self.lines.extend(
+                        ["\n---\n", self.href, "\n", self.link_field, ": ", label, "\n"]
+                    )
+                elif label and HEADING.match(label):
+                    self.lines.extend(
+                        [
+                            "\n---\n",
+                            self.href,
+                            "\nTitle: ",
+                            label.splitlines()[0],
+                            "\n---\n",
+                        ]
+                    )
+                elif label and (
+                    LABEL.match(label) or valid_title(label.splitlines()[0])
+                ):
                     self.lines.extend(["\n---\n", self.href, "\n", label, "\n"])
                 elif re.fullmatch(r"(?i)view job|apply now|details", label):
                     self.lines.extend(["\n", self.href, "\n---\n"])
                 else:
                     self.lines.append("\n---\n")
+            elif self.company_link and label:
+                self.lines.extend(["\nCompany: ", label, "\n"])
             self.href = None
         elif tag in ("li", "article", "tr"):
             self.lines.append("\n---\n")
@@ -265,7 +363,7 @@ def bodies(part: Row, platform: str, depth: int = 0) -> list[tuple[bool, str]]:
     return [(True, "".join(parser.lines))]
 
 
-def fields(card: Alert, lines: list[str]) -> None:
+def fields(card: Alert, lines: list[str], *, heading: bool = False) -> None:
     plain = []
     for line in lines:
         if (
@@ -281,40 +379,48 @@ def fields(card: Alert, lines: list[str]) -> None:
             name = name.lower()
             if name == "company":
                 name = "employer"
-            if name == "title" and not valid_title(value):
-                continue
-            if getattr(card, name) and getattr(card, name) != value:
-                card.conflict = True
-            else:
-                setattr(card, name, value)
+            _assign(card, name, value)
         elif any(c.isalpha() for c in line):
             plain.append(line)
-    if not card.title and plain:
+    if not card.title and plain and not card.invalid_reason:
         first = plain.pop(0)
-        parts = re.split(r" at |\s+[·•]\s+", first, maxsplit=2)
-        if not valid_title(parts[0]):
+        parts = re.split(r" at |\s+[·•]\s+", first, maxsplit=2, flags=re.IGNORECASE)
+        if heading and len(parts) == 2 and re.search(r"[·•]", first):
+            # A lone company/location line beneath a section heading cannot
+            # establish a title. Keep the URL for other representations.
+            card.invalid_reason = "section heading without a card title"
             return
-        card.title = parts[0]
+        _assign(card, "title", parts[0])
         if len(parts) > 1:
-            card.employer = card.employer or parts[1]
+            company, sep, location = parts[1].partition(" in ")
+            _assign(card, "employer", company)
+            if sep:
+                _assign(card, "location", location)
         if len(parts) > 2:
-            card.location = card.location or parts[2]
+            _assign(card, "location", parts[2])
     if not card.title or not plain:
         return
-    pair = re.split(r"\s*[·•]\s*", plain[0], maxsplit=1)
-    if len(pair) == 2:
-        card.employer = card.employer or pair[0]
-        card.location = card.location or pair[1]
+    if len(plain) > 1 and WORKPLACE.fullmatch(plain[-1]):
+        _assign(card, "location", plain.pop())
+    pair = re.split(r"\s*[·•]\s*", plain[0], maxsplit=2)
+    if len(pair) >= 2:
+        if WORKPLACE.fullmatch(pair[1]) and (card.employer or "," in pair[0]):
+            _assign(card, "location", pair[0])
+        else:
+            _assign(card, "employer", pair[0])
+        for value in pair[1:]:
+            _assign(card, "location", value)
     elif len(plain) == 2 and all(len(v) < 100 and ":" not in v for v in plain):
-        card.employer = card.employer or plain[0]
-        card.location = card.location or plain[1]
+        _assign(card, "employer", plain[0])
+        _assign(card, "location", plain[1])
     elif len(plain) == 1:
-        if re.search(
-            r"(?i:\b(remote|hybrid|on-site|united states)\b)|, [A-Z]{2}$", plain[0]
+        value = plain[0]
+        if WORKPLACE.search(value) or re.search(
+            r"(?i:\bunited states\b)|, [A-Z]{2}$", value
         ):
-            card.location = card.location or plain[0]
-        elif card.location or re.search(r"(?i)\b(inc|corp|llc|ltd|gmbh)\.?$", plain[0]):
-            card.employer = card.employer or plain[0]
+            _assign(card, "location", value)
+        elif card.location or re.search(r"(?i)\b(inc|corp|llc|ltd|gmbh)\.?$", value):
+            _assign(card, "employer", value)
 
 
 def extract(payload: Row, platform: str, key: str, date: str) -> list[Alert]:
@@ -331,13 +437,19 @@ def extract(payload: Row, platform: str, key: str, date: str) -> list[Alert]:
             urls: list[str] = []
             trailing: set[int] = set()
             spans: list[list[str]] = [[]]
+            heading = False
             for raw in block.splitlines():
                 line = " ".join(raw.split())
+                if HEADING.match(line) and not LINK.search(line):
+                    heading = True
+                    continue
                 if not line or BOUNDARY.fullmatch(line):
                     continue
                 for match in LINK.finditer(line):
                     before = line[: match.start()].strip(" :-<(")
-                    if before and not NOISE.match(before) and not LINK.search(before):
+                    if HEADING.match(before):
+                        spans[-1].append("Title: " + before)
+                    elif before and not NOISE.match(before) and not LINK.search(before):
                         spans[-1].append(before)
                     if re.fullmatch(r"(?i)view job|apply now|details", before):
                         trailing.add(len(urls))
@@ -358,13 +470,15 @@ def extract(payload: Row, platform: str, key: str, date: str) -> list[Alert]:
                             for v in spans[1]
                             if LABEL.match(v) or re.search(r"[·•]", v)
                         ]
-                    fields(card, lines)
+                    fields(card, lines, heading=heading)
                 elif i + 1 not in trailing and (
                     html
                     or i == len(urls) - 1
                     or (not spans[0] and (spans[-1] or urls[i + 1] == url))
                 ):
-                    fields(card, spans[i + 1])
+                    fields(card, spans[i + 1], heading=heading)
+                if heading and not card.title:
+                    card.invalid_reason = "section heading"
                 results[url] = combine([results[url], card]) if url in results else card
     return list(results.values())
 

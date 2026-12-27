@@ -65,8 +65,10 @@ Job Discovery and Statistics check submitted Applications each time they load.
 A matching posting link or an exact normalized company and position hides a
 recommendation, even after rejection or when a different board, location or
 requisition is involved. Drafts and deleted applications are excluded. Missing
-employers never match by title alone. Seniority, specialization and year remain
-part of the title.
+employers never match by title alone. For matching only, Job Scout ignores a
+final (USA), (US), (United States), (U.S.) or (U.S.A.). It keeps seniority,
+degree, year and specializations such as (US Equities). Displayed titles stay
+as originally recorded.
 
 For repeat roles, the queue shows one representative, preferring a verified full
 description and combining source badges. Each original record keeps its own links,
@@ -128,24 +130,40 @@ addresses and English subject phrases in [gmail_alerts.toml](gmail_alerts.toml)
 against your LinkedIn, Indeed, Glassdoor, Handshake and eFinancialCareers alerts.
 Unrecognized senders, templates and opaque redirects may be missed.
 
-Each run checks up to 20 messages, including a one-time parser v3 retry for older
-incomplete, invalid or conflicting alerts within the search window. Direct ATS links can trigger up to
+Each run checks up to 20 messages, including a one-time parser v4 retry for older
+incomplete, invalid, excluded or conflicting alerts within the search window.
+Direct ATS links can trigger up to
 two extra verified employer boards. Job Scout never follows arbitrary tracking
 links or signs into job sites. Links without usable role evidence remain private.
 The leads database stores message IDs and parser versions in `gmail_messages`
 and extracted card fields and outcomes in `gmail_postings`, without full emails.
-Parser v3 combines repeat links within each message, prefers HTML card labels
-and holds conflicting identities out of preliminary screening. Extracted counts
+Parser v4 rejects recommendation headings without treating the search phrase
+as the job title. It combines consistent fields from the same posting's HTML,
+accessibility labels and plain text. Conflicting identities stay private.
+Fresh evidence can correct unedited preliminary cards in place after checking
+submitted applications and eligibility. Disputed changes involving manual
+decisions stay on hold. Earlier observations remain in private history. Extracted counts
 one reference per posting URL per message. Duplicates include repeated identities
 across messages and overlaps with known records or employer feeds. Feed matches
 can also count as enriched. Missing or invalid titles without enrichment count
 as unusable. Conflicts are reported separately.
 
-After discovery, run `.venv/bin/python -B gmail_diagnostics.py` from the repository
-root for a read-only local listing of retained observations across runs. Inspect
-LinkedIn IDs, titles, employers, locations, parser versions and registry outcomes.
-Older observations without a version are marked legacy. Keep this output private.
-The command does not contact Gmail or print message IDs, bodies or tracking URLs.
+Run these read-only commands from the repository root. Keep output private.
+
+```sh
+.venv/bin/python -B gmail_diagnostics.py --summary
+.venv/bin/python -B gmail_diagnostics.py --latest-parser-only --summary
+.venv/bin/python -B gmail_diagnostics.py --latest-parser-only
+```
+
+The registry is cumulative across runs. The latest-parser filter selects v4
+observations only. Each reference represents one retained message/posting
+observation after collapsing repeated links. Title quality, missing metadata
+and conflicting references count observations. Outcomes and conflict totals
+by posting count distinct identities. Superseded observations are counted
+separately. Known postings can also match applications. Old parser conflicts
+include reconstructable disagreements even when a prior outcome was retained.
+The detailed listing omits message identifiers, tracking links and email bodies.
 
 **Website** and **Email** show independent discovery channels. A matching link
 can add a badge to an existing record, including an archived one. Looking up an

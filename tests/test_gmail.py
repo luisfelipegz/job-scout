@@ -432,3 +432,109 @@ def test_title_before_url_with_explicit_metadata_and_image_noise():
             "Example",
             "Boston",
         )
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Jobs similar to Graduate Quantitative Researcher, PhD (2027 Start)",
+        "Jobs similar to Applied Researcher",
+        "Jobs similar to Quant Researcher",
+        "Jobs similar to Quantitative Researcher (Multi-Asset)",
+        "Jobs similar to Data Strategist",
+        "More jobs like Software Engineer",
+        "Roles related to AI Research",
+    ],
+)
+def test_v4_section_heading_never_becomes_title(heading):
+    assert not alerts.valid_title(heading)
+    (card,) = alerts.extract(
+        part(f'<a href="{LINK}">{heading}</a>', "text/html"), "linkedin", "m", "d"
+    )
+    assert card.url == LINK and not card.title and card.invalid_reason
+    (card,) = alerts.extract(
+        part(f"{heading}\nActual Scientist\nLab · Boston\nView job: {LINK}"),
+        "linkedin",
+        "m",
+        "d",
+    )
+    assert card.title == "Actual Scientist"
+
+
+def test_v4_card_metadata_and_accessible_link():
+    second = LINK + "2"
+    html = f"""<h2><a href="{LINK}">Jobs similar to Quant Researcher</a></h2>
+    <article><a href="{LINK}" aria-label="View job: C++ Engineer at Example Labs in Boston">C++ Engineer</a>
+    <span class="location">Hybrid</span></article>
+    <article><a href="{second}">RF Scientist</a><a href="/company/beta">Beta</a>
+    <p class="job-location">Chicago</p></article>"""
+    first, last = alerts.extract(part(html, "text/html"), "linkedin", "m", "d")
+    assert (first.title, first.employer, first.location) == (
+        "C++ Engineer",
+        "Example Labs",
+        "Boston (Hybrid)",
+    )
+    assert (last.url, last.title, last.employer, last.location) == (
+        second,
+        "RF Scientist",
+        "Beta",
+        "Chicago",
+    )
+    assert not (first.conflict or last.conflict or first.invalid_reason)
+
+
+def test_v4_mime_and_repeated_posting():
+    html = f'<a href="{LINK}">R&amp;D Scientist</a><a class="job-company" href="{LINK}">Acme, Inc.</a>'
+    plain = f"{LINK}\nR and D Scientist\nCompany: ACME\nLocation: Miami, FL"
+    payload = {
+        "mimeType": "multipart/alternative",
+        "parts": [part(plain), part(html, "text/html")],
+    }
+    (card,) = alerts.extract(payload, "linkedin", "m", "d")
+    assert (card.title, card.employer, card.location) == (
+        "R&D Scientist",
+        "Acme, Inc.",
+        "Miami, FL",
+    )
+    assert not card.conflict
+
+
+@pytest.mark.parametrize(
+    "other,key",
+    [("C# Engineer at Lab", "title"), ("C++ Engineer at Other", "employer")],
+)
+def test_v4_retains_conflicting_evidence(other, key):
+    html = f'<a href="{LINK}">C++ Engineer at Lab</a><a href="{LINK}">{other}</a>'
+    (card,) = alerts.extract(part(html, "text/html"), "linkedin", "m", "d")
+    assert card.conflict and len(card.alternatives[key]) == 2
+
+
+def test_heading_with_only_metadata_preserves_link_and_does_not_shift_company():
+    (card,) = alerts.extract(
+        part(f"Jobs similar to Developer\nExample · Boston\nView job: {LINK}"),
+        "linkedin",
+        "m",
+        "d",
+    )
+    assert card.url == LINK and not card.title and card.invalid_reason
+
+
+def test_v4_shared_heading_distinct_cards_and_missing_employer():
+    text = f"""Jobs similar to Data Strategist
+Quantitative Researcher
+Location: Chicago
+View job: {LINK}
+Software Engineer at Beta
+Location: Miami
+View job: {LINK}2"""
+    first, second = alerts.extract(part(text), "linkedin", "m", "d")
+    assert (first.title, first.employer, first.location) == (
+        "Quantitative Researcher",
+        "",
+        "Chicago",
+    )
+    assert (second.title, second.employer, second.location) == (
+        "Software Engineer",
+        "Beta",
+        "Miami",
+    )

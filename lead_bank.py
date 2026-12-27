@@ -137,6 +137,11 @@ def _history(path: Path, applications: Path | None) -> Submissions:
     return Submissions.load(applications or sibling)
 
 
+def _current_cards(raw: str) -> list[dict[str, Any]]:
+    cards = list(json.loads(raw).values())
+    return [c for c in cards if c.get("parser", 0) >= 4] or cards
+
+
 def _observations(db: sqlite3.Connection) -> dict[str, set[tuple[str, str]]]:
     """Only compare complete identities. A later parser can contradict an old card."""
     if not db.execute(
@@ -146,7 +151,7 @@ def _observations(db: sqlite3.Connection) -> dict[str, set[tuple[str, str]]]:
     return {
         key: {
             pair
-            for c in json.loads(raw).values()
+            for c in _current_cards(raw)
             if (pair := role(c.get("employer", ""), c.get("title", "")))
         }
         for key, raw in db.execute("SELECT posting_key,evidence FROM gmail_postings")
@@ -202,8 +207,10 @@ def selection(db: sqlite3.Connection, history: Submissions) -> list[tuple[str, L
             keys = urls(row.get("Application URL", "")) | set(
                 json.loads(row.get("Source keys") or "[]")
             )
-            if history.matches(company, title, keys) or _disputed(
-                row, keys, observations
+            if (
+                row.get("Alert hold")
+                or history.matches(company, title, keys)
+                or _disputed(row, keys, observations)
             ):
                 group = "Other"
             elif pair := role(company, title):

@@ -7,23 +7,23 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from gmail_alerts import Alert
-from gmail_discovery import reference
+from gmail_alerts import PARSER, Alert, combine, valid_title
+from gmail_discovery import Batch, reference
 from job_scout.daily import Settings
 from job_scout.discovery import NON_ROLE, broaden, tags
 from job_scout.filtering import evaluate
 from job_scout.models import JobPosting
-from job_scout.posting_identity import urls
+from job_scout.posting_identity import role, urls
 from job_scout.priority import geography, seniority
 from job_scout.screening import restrictions
-from lead_bank import HEADERS, Lead
+from lead_bank import HEADERS, Lead, Submissions, lead_group
 
 DIRECT = {"greenhouse", "lever", "ashby", "smartrecruiters", "workable", "recruitee"}
 
 
 def preliminary(card: Alert, settings: Settings) -> str | None:
     """Use real alert text for screening only. Never construct a fit score."""
-    if not card.title or NON_ROLE.search(card.title):
+    if not valid_title(card.title) or card.conflict or NON_ROLE.search(card.title):
         return None
     snippet = "\n".join(filter(None, (card.seniority, card.snippet)))
     job = JobPosting(
@@ -177,3 +177,154 @@ def upgrade(old: dict[str, Any], full: Lead) -> None:
         == "Verify availability, qualifications and work authorization."
     ):
         old["Qualification check"] = ""
+
+
+def repair(
+    db: sqlite3.Connection, batch: Batch, history: Submissions, settings: Settings
+) -> None:
+    """Recheck exact URL matches only. Never transfer decisions to a changed identity."""
+    fresh = {
+        reference(c.url)
+        for cards in batch.messages.values()
+        for c in cards
+        if c.parser == PARSER
+    }
+    if not fresh:
+        return
+    for key, raw, linked in db.execute(
+        "SELECT job_id,fields,application_ref FROM leads"
+    ):
+        row = json.loads(raw)
+        if (
+            linked
+            or row.get("Evaluation") != "preliminary"
+            or lead_group(row) not in ("Review", "Priority")
+        ):
+            continue
+        original = json.loads(row.get("Alert defaults") or "[]")
+        if len(original) != 4 or row.get("Application URL") != original[3]:
+            continue
+        ref = reference(original[3])
+        if ref not in fresh or batch.outcomes.get(ref) == f"preliminary {key}":
+            continue
+        card = combine(batch.links[ref])
+        old_company, old_title, old_location, url = original
+        if [row.get("Employer"), row.get("Job title")] != original[:2]:
+            continue
+        old = role(old_company, old_title)
+        new = role(card.employer, card.title)
+        # A legacy heading or a contradictory earlier registry observation may
+        # explain a different identity. A changed label alone is insufficient.
+        disputed = not valid_title(old_title)
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='gmail_postings'"
+        ).fetchone():
+            prior = db.execute(
+                "SELECT evidence FROM gmail_postings WHERE posting_key=?", (ref,)
+            ).fetchone()
+            if prior:
+                for evidence in json.loads(prior[0]).values():
+                    pair = role(evidence.get("employer", ""), evidence.get("title", ""))
+                    if (
+                        evidence.get("parser", 0) < PARSER
+                        and pair
+                        and old
+                        and pair != old
+                        and not valid_title(evidence.get("title", ""))
+                    ):
+                        disputed = True
+        changed = bool(old and new and old != new)
+        manual = (
+            any(
+                row.get(k)
+                for k in (
+                    "Fit rating",
+                    "Feedback / Rejection Reason",
+                    "Notes",
+                    "Web queue",
+                    "Suggested CV",
+                )
+            )
+            or row.get("Qualification check")
+            not in ("", "Verify availability, qualifications and work authorization.")
+            or row.get("Lead status") != "New"
+            or row.get("Location") != old_location
+        )
+        reason = ""
+        if ref in batch.conflicts or card.conflict:
+            reason = "Conflicting extraction evidence"
+        elif not valid_title(card.title) or (disputed and not new):
+            if not disputed:
+                continue
+            reason = "Held: insufficient identity evidence"
+        elif changed and (manual or not disputed):
+            reason = "Conflicting posting identity"
+        elif not new and old and role(old_company, card.title) != old:
+            reason = "Held: missing employer for changed title"
+        elif (
+            not old_company
+            and role("company", old_title) != role("company", card.title)
+            and (manual or not disputed)
+        ):
+            reason = "Conflicting posting identity"
+        if reason:
+            row["Alert hold"] = reason
+            batch.outcomes[ref] = reason
+            if reason.startswith("Conflicting"):
+                batch.conflicts.add(ref)
+        else:
+            card = replace(
+                card,
+                employer=card.employer or old_company,
+                location=card.location or ("" if changed else old_location),
+            )
+            if row.get("Location") != old_location:
+                card = replace(card, location=row["Location"])
+            updated = [card.employer, card.title, card.location, url]
+            if (
+                updated == original
+                and not disputed
+                and not row.get("Alert hold")
+                and not history.matches(card.employer, card.title, identities(row))
+            ):
+                continue
+            if history.matches(card.employer, card.title, identities(row)):
+                batch.outcomes[ref] = "application duplicate"
+                group = None
+            else:
+                batch.preliminary += 1
+                group = preliminary(card, settings)
+                batch.outcomes[ref] = (
+                    f"preliminary {key}"
+                    if group
+                    else "excluded by preliminary screening"
+                )
+            if updated != original:
+                previous = json.loads(row.get("Previous alert defaults") or "[]")
+                row["Previous alert defaults"] = json.dumps([*previous, original])
+                row["Alert defaults"] = json.dumps(updated)
+                row.update(
+                    dict(
+                        zip(
+                            ("Employer", "Job title", "Location"),
+                            updated[:3],
+                            strict=True,
+                        )
+                    )
+                )
+            row.pop("Alert hold", None)
+            if group and not row.get("Web queue"):
+                defaults = partial_lead(card, key, group)
+                for field in ("Queue", "Application queue"):
+                    row[field] = defaults[field]
+            elif (
+                not group
+                and batch.outcomes[ref].startswith("excluded")
+                and not row.get("Web queue")
+            ):
+                row["Alert hold"] = batch.outcomes[ref]
+        if row != json.loads(raw):
+            db.execute(
+                "UPDATE leads SET fields=? WHERE job_id=?",
+                (json.dumps(row, sort_keys=True), key),
+            )

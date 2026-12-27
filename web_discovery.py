@@ -261,7 +261,7 @@ def _discover(
                 card.employer, card.title, {k, storage.canonical(card.url)}
             ):
                 submitted_refs.add(k)
-                alerts.outcomes[k] = "known"
+                alerts.outcomes[k] = "application duplicate"
         received.extend((job, datetime.now(UTC)) for job in alerts.extra)
     for job, retrieved_at in received:
         ref = alerts.match(job) if alerts else ""
@@ -274,7 +274,12 @@ def _discover(
         ):
             skipped += 1
             if alerts and ref:
-                alerts.outcomes[ref] = "known"
+                alerts.outcomes[ref] = (
+                    "application duplicate"
+                    if ref in submitted_refs
+                    or history.matches(job.company, job.title, keys)
+                    else "known"
+                )
             continue
         if not job.description or not job.description.strip():
             errors.append(f"{job.company}: missing description")
@@ -454,7 +459,11 @@ def _discover(
                 if card_keys & known or history.matches(
                     card.employer, card.title, card_keys
                 ):
-                    alerts.outcomes[ref] = "known"
+                    alerts.outcomes[ref] = (
+                        "application duplicate"
+                        if history.matches(card.employer, card.title, card_keys)
+                        else "known"
+                    )
                     continue
                 alerts.preliminary += 1
                 group = recovery.preliminary(card, settings)
@@ -474,6 +483,7 @@ def _discover(
                 from_mail.add(str(key))
             db.execute("SAVEPOINT alerts")
             try:
+                recovery.repair(db, alerts, history, settings)
                 alerts.store(db)
             except (sqlite3.Error, ValueError, TypeError, AttributeError):
                 db.execute("ROLLBACK TO alerts")

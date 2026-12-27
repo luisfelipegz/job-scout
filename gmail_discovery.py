@@ -59,7 +59,7 @@ class Batch:
             self.links.setdefault(reference(card.url), []).append(card)
 
         for k, cards in self.links.items():
-            if combine(cards).conflict:
+            if k in self.conflicts or combine(cards).conflict:
                 self.conflicts.add(k)
                 self.outcomes[k] = "Conflicting extraction evidence"
 
@@ -102,29 +102,25 @@ class Batch:
                 # Never fill absent fields from a superseded, shifted extraction.
                 if c.message in self.messages:
                     old = evidence.get(c.message, {})
-                    if (
-                        valid_title(old.get("title", ""))
-                        and not c.title
-                        and not c.conflict
-                    ):
-                        continue
-                    evidence[c.message] = asdict(c) | {"parser": PARSER}
-            outcome = self.outcomes.get(
-                k, "Incomplete: no matching verified feed description"
-            )
-            if existing and (
-                not existing[1].startswith(
-                    (
-                        "Incomplete",
-                        "preliminary",
-                        "excluded by preliminary screening",
-                        "Conflicting",
-                    )
-                )
-                or (
-                    existing[1].startswith("preliminary")
-                    and not outcome.startswith("lead ")
-                )
+                    record = asdict(c) | {"parser": PARSER}
+                    previous = old.get("history", [])
+                    if old and old.get("parser", 0) < PARSER:
+                        previous = [
+                            *previous,
+                            {
+                                key: value
+                                for key, value in old.items()
+                                if key != "history"
+                            },
+                        ]
+                    if previous:
+                        record["history"] = previous
+                    evidence[c.message] = record
+            outcome = self.outcomes.get(k, "Incomplete: missing or invalid title")
+            if (
+                existing
+                and outcome == "known"
+                and existing[1].startswith(("preliminary ", "lead "))
             ):
                 outcome = existing[1]
             if (
@@ -147,7 +143,9 @@ class Batch:
         count = sum(map(len, self.messages.values()))
         fresh = {reference(c.url) for cards in self.messages.values() for c in cards}
         duplicates = self.overlaps | {
-            k for k, v in self.outcomes.items() if v == "known"
+            k
+            for k, v in self.outcomes.items()
+            if v in {"known", "application duplicate"}
         }
         return {
             "gmail_examined": self.examined,
@@ -188,6 +186,7 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
         )
         saved: list[Alert] = []
         prior: dict[str, list[Alert]] = {}
+        disputed: dict[str, set[str]] = {}
         retry: set[str] = set()
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='gmail_postings'"
@@ -195,10 +194,24 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
             for k, raw, outcome in db.execute(
                 "SELECT posting_key,evidence,outcome FROM gmail_postings"
             ):
-                cards = [Alert(**v) for v in json.loads(raw).values()]
+                cards = [
+                    Alert(
+                        **{key: value for key, value in v.items() if key != "history"}
+                    )
+                    for v in json.loads(raw).values()
+                ]
+                if outcome.startswith("Conflicting") or (
+                    cards and combine(cards).conflict
+                ):
+                    disputed[k] = {c.message for c in cards if c.parser < PARSER}
                 if (
-                    outcome.startswith("Incomplete")
-                    or any(not valid_title(c.title) for c in cards)
+                    outcome.startswith(
+                        ("Incomplete", "Conflicting", "excluded by preliminary", "Held")
+                    )
+                    or any(
+                        not valid_title(c.title) or not c.employer or not c.location
+                        for c in cards
+                    )
                     or (cards and combine(cards).conflict)
                 ):
                     retry.update(
@@ -209,8 +222,10 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
                 for card in cards:
                     if card.parser >= PARSER:
                         prior.setdefault(k, []).append(card)
-                    if outcome.startswith(("Incomplete", "preliminary")) and resolve(
-                        card.url
+                    if (
+                        card.parser >= PARSER
+                        and outcome.startswith(("Incomplete", "preliminary"))
+                        and resolve(card.url)
                     ):
                         saved.append(card)
     messages, examined, errors = (
@@ -231,6 +246,15 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
         errors,
         recovered=[c for c in saved if c.message not in messages],
     )
+    for k in fresh & disputed.keys():
+        observed = combine(batch.links[k])
+        if (
+            not observed.title
+            or not observed.employer
+            or (disputed[k] & retry) - messages.keys()
+        ):
+            batch.conflicts.add(k)
+            batch.outcomes[k] = "Conflicting extraction evidence"
     # Only registered, public companies passed by the parent. No URL from mail
     # becomes a request destination. Only explicitly linked postings can enter.
     targets = {resolve(c.url) for cards in batch.links.values() for c in cards}
@@ -294,6 +318,7 @@ def optional(
             data["errors"],
             [storage.restore(json.dumps(j)) for j in data["extra"]],
             recovered=[Alert(**r) for r in data.get("recovered", [])],
+            conflicts=set(data.get("conflicts", [])),
         )
     except Exception:  # noqa: BLE001 - optional source must fail closed without logging content
         return Batch(issue="Gmail unavailable or timed out.", errors=1)
@@ -311,6 +336,7 @@ if __name__ == "__main__":
                         for m, cards in result.messages.items()
                     },
                     "recovered": [asdict(c) for c in result.recovered],
+                    "conflicts": sorted(result.conflicts),
                     "examined": result.examined,
                     "errors": result.errors,
                     "extra": [asdict(j) for j in result.extra],
