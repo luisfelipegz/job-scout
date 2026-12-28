@@ -156,6 +156,11 @@ Shared English alert phrases still apply. Additional local templates cover
 LinkedIn role-at-employer, hiring and short title-only subjects, Indeed job counts
 and location digests, Glassdoor hiring and fit alerts, eFinancialCareers picked,
 matched and recommended jobs, and Handshake top matches and role lists.
+Handshake also recognizes quoted searches followed by occupational titles and
+“and more”. For the configured Handshake senders at `g.joinhandshake.com`
+and `notifications.joinhandshake.com`, a Google DMARC pass for
+`joinhandshake.com` requires both DKIM and SPF passes matching the exact
+sender subdomain. A mail service signature alone is insufficient.
 Subject recognition is heuristic. A match does not guarantee extractable cards.
 Earlier sender or subject rejections can be reconsidered within the same search
 window. Successfully processed unchanged messages remain skipped.
@@ -233,6 +238,28 @@ The private leads database adds `gmail_coverage_runs` for counters and
 and outcome. Neither table stores message content, raw IDs, addresses or URLs.
 Unsupported and zero-link observations can be checked again within the search
 window after a parser version change.
+
+#### Handshake extraction and controlled replay
+
+Handshake revision 1 keeps shared parser v4. Top-candidate and saved-search
+digests use the employer, title and conditions in a single linked table row.
+Logo and text links must agree. Remote-only and additional-location indicators
+stay in the location text. Compensation and employment type retain their
+source notation. Plain text without a posting URL cannot establish a new job.
+
+Only the two observed Handshake email hosts are decoded locally. The decoder
+limits links to 4,096 characters and decompressed data to 16 KiB, requires
+one supported numeric posting destination on `app.joinhandshake.com`, and
+discards tracking parameters. It makes no outbound requests.
+
+For historical sender-alignment and subject rejections, reauthenticate before
+retrieving content. Pass the parsed results and independently verified URL
+sets to `gmail_discovery.handshake_recovery` for at most two explicitly approved
+messages. It checks the original rejection fingerprints and returns a fresh
+batch for normal application, archive, duplicate and preliminary checks.
+Store the screened batch and leads together in a transaction. Prior coverage
+diagnostics remain intact. Already processed messages are skipped, and failed
+validation schedules no automatic replay.
 
 #### LinkedIn extraction and controlled recovery
 

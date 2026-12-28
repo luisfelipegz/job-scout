@@ -264,3 +264,116 @@ def test_sender_query_and_reconsideration(tmp_path: Path) -> None:
         counts["unknown"]["sender"] == 1 and counts["glassdoor"]["authentication"] == 1
     )
     assert counts["efinancialcareers"]["subject"] == 1
+
+
+HS_QUERY = '"Data Science": Scientist II - Analytics / Research Engineer and more'
+
+
+def hs_headers(
+    subdomain="g",
+    subject="Example Student, are you a top candidate for Analyst, Engineer and more",
+):
+    host = f"{subdomain}.joinhandshake.com"
+    payload = headers(f"handshake@{host}", subject)
+    payload["headers"][2]["value"] = (
+        f"mx.google.com; dkim=pass header.i=@{host} header.s=test; "
+        "dkim=pass header.i=@mailer.example; "
+        f"spf=pass (example) smtp.mailfrom=bounce@{host}; "
+        "dmarc=pass (p=reject) header.from=joinhandshake.com"
+    )
+    return payload
+
+
+@pytest.mark.parametrize(
+    "host,subject",
+    [
+        (
+            "g",
+            "Example Student, are you a top candidate for Analyst, Engineer and more",
+        ),
+        ("notifications", HS_QUERY),
+    ],
+)
+def test_handshake_parent(host, subject):
+    assert alerts.alert_subject("handshake", subject, PHRASES)
+    assert (
+        alerts.authenticated(hs_headers(host, subject), SENDERS, PHRASES) == "handshake"
+    )
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("mx.google.com;", "mx.google.com.invalid;"),
+        ("dmarc=pass", "dmarc=fail"),
+        ("dmarc=pass", "dmarc=fail header.from=joinhandshake.com; dmarc=pass"),
+        ("header.from=joinhandshake.com", "header.from=joinhandshake.com.invalid"),
+        ("header.from=joinhandshake.com", "header.from=eviljoinhandshake.com"),
+        (
+            "header.from=joinhandshake.com",
+            "header.from=g.joinhandshake.com; dmarc=fail header.from=joinhandshake.com",
+        ),
+        (
+            "header.from=joinhandshake.com",
+            "header.from=g.joinhandshake.com header.from=evil.example",
+        ),
+        ("dkim=pass", "dkim=fail"),
+        ("spf=pass", "spf=fail"),
+        ("@g.", "@notifications."),
+        ("@g.", "@evilg."),
+        ("header.i=@g.", "header.i=@other."),
+        ("bounce@g.", "bounce@other."),
+        (
+            "dkim=pass header.i=@g.joinhandshake.com",
+            "dkim=pass (header.i=@g.joinhandshake.com)",
+        ),
+        ("spf=pass", "spf=fail; spf=pass"),
+    ],
+)
+def test_handshake_invalid_alignment(old, new):
+    p = hs_headers()
+    auth = p["headers"][2]
+    auth["value"] = auth["value"].replace(old, new)
+    assert alerts.validation(p, SENDERS, PHRASES) == ("handshake", "authentication")
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_handshake_missing_duplicate(index):
+    p = hs_headers()
+    entry = p["headers"].pop(index)
+    assert not alerts.authenticated(p, SENDERS, PHRASES)
+    p["headers"].extend([entry, entry])
+    assert not alerts.authenticated(p, SENDERS, PHRASES)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        '"Jobs": Account settings and more',
+        '"Analytics": Networking events and more',
+        '"Jobs": Premium offers and more',
+        '"Jobs": Your application and more',
+        '"Campus": Student activities and more',
+        '"Campus": Workshops - Clubs / Groups and more',
+        "Re: " + HS_QUERY,
+    ],
+)
+def test_handshake_nonalerts(subject):
+    assert not alerts.alert_subject("handshake", subject, PHRASES)
+
+
+def test_handshake_exception_scoped():
+    p = hs_headers()
+    for sender in (
+        "handshake@g.joinhandshake.com.invalid",
+        "handshake@g.eviljoinhandshake.com",
+        "other@g.joinhandshake.com",
+    ):
+        p["headers"][0]["value"] = sender
+        assert not alerts.authenticated(p, SENDERS, PHRASES)
+    p = hs_headers(subject="New jobs")
+    for item in p["headers"]:
+        item["value"] = item["value"].replace("joinhandshake.com", "linkedin.com")
+    assert not alerts.authenticated(
+        p, {"handshake@g.linkedin.com": "linkedin"}, PHRASES
+    )

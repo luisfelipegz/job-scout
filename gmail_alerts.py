@@ -57,6 +57,7 @@ class Alert:
     glassdoor_version: int = 0
     glassdoor_recovered: bool = False
     linkedin_version: int = 0
+    handshake_version: int = 0
 
 
 def domain(host: str, root: str) -> bool:
@@ -81,6 +82,9 @@ def posting(link: str, platform: str, *, wrapped: bool = False) -> str:
     ):
         return f"https://{p.hostname}{p.path.rstrip('/')}"
     if not domain(p.hostname, DOMAINS[platform]):
+        return ""
+    if platform == "handshake" and p.path.startswith("/c/"):
+        # Only the row-scoped decoder may interpret tracking wrappers.
         return ""
     if platform == "glassdoor":
         return glassdoor_listing(link)
@@ -219,6 +223,7 @@ def combine(cards: list[Alert]) -> Alert:
         first.platform,
         first.url,
         parser=first.parser,
+        handshake_version=max(c.handshake_version for c in cards),
         linkedin_version=max(c.linkedin_version for c in cards),
         ef_version=first.ef_version,
         glassdoor_version=first.glassdoor_version,
@@ -387,7 +392,7 @@ def bodies(part: Row, platform: str, depth: int = 0) -> list[tuple[bool, str]]:
         (
             True,
             raw
-            if platform in {"indeed", "glassdoor", "linkedin"}
+            if platform in {"indeed", "glassdoor", "linkedin", "handshake"}
             else _flatten(raw, platform),
         )
     ]
@@ -471,6 +476,10 @@ def extract(payload: Row, platform: str, key: str, date: str) -> list[Alert]:
 def _extract(
     parts: list[tuple[bool, str]], platform: str, key: str, date: str
 ) -> list[Alert]:
+    if platform == "handshake":
+        from gmail_handshake import extract_cards as handshake_cards
+
+        return handshake_cards(parts, key, date)
     if platform == "linkedin":
         from gmail_linkedin import extract_cards as linkedin_cards
 
@@ -665,6 +674,13 @@ def alert_subject(platform: str, raw: str, subjects: list[str]) -> bool:
     if any(re.fullmatch(pattern, text) for pattern in TEMPLATES.get(platform, ())):
         return True
     if platform == "handshake" and text.endswith(" and more"):
+        # Quoted search followed by a role and a list of alternatives.
+        roles = re.fullmatch(r'["“][^"”\n]{1,100}["”]\s*:\s*(.+?)\s+and more', decoded)
+        if roles and re.search(
+            r"\b(?:analyst|researcher|scientist|engineer|developer|trader|intern|technician|consultant)\b",
+            roles[1],
+        ):
+            return True
         return bool(re.search(r"\w\s*[,;•|·]\s*\w", decoded))
     # Some LinkedIn alerts contain just a short occupational title. Avoid
     # treating arbitrary subject lines from these addresses as recommendations.
@@ -684,6 +700,51 @@ def alert_subject(platform: str, raw: str, subjects: list[str]) -> bool:
 def authenticated(payload: Row, addresses: dict[str, str], subjects: list[str]) -> str:
     provider, rejection = validation(payload, addresses, subjects)
     return "" if rejection else provider
+
+
+def _handshake_aligned(auth: str, sender: str) -> bool:
+    """Accept Google's organizational DMARC result only with exact subdomain proof."""
+    host = sender.partition("@")[2]
+    # Ignore Google's explanatory comments. Reject ambiguous or nested syntax.
+    clean = re.sub(r"\([^();]*\)", " ", auth)
+    if "(" in clean or ")" in clean:
+        return False
+    parts = [part.strip() for part in clean.split(";")[1:]]
+    dmarc = [part for part in parts if re.match(r"dmarc\b", part)]
+    if len(dmarc) != 1 or len(re.findall(r"\bheader\.from\b", clean)) != 1:
+        return False
+    result = re.fullmatch(r"dmarc=pass\s+header\.from=([a-z0-9.-]+)", dmarc[0])
+    if not result:
+        return False
+    spf = [part for part in parts if re.match(r"spf\b", part)]
+    signatures = [part for part in parts if re.match(r"dkim\b", part)]
+    if len(spf) > 1 or any(not part.startswith("spf=pass ") for part in spf):
+        return False
+    if any(not part.startswith("dkim=pass ") for part in signatures):
+        return False
+    if result[1] == host:
+        return True
+    if result[1] != "joinhandshake.com" or sender not in {
+        "handshake@g.joinhandshake.com",
+        "handshake@notifications.joinhandshake.com",
+    }:
+        return False
+    domain_pattern = re.escape(host)
+    return (
+        len(spf) == 1
+        and bool(
+            re.fullmatch(r"spf=pass\s+smtp\.mailfrom=[^@\s]+@" + domain_pattern, spf[0])
+        )
+        and any(
+            re.fullmatch(
+                r"dkim=pass\s+header\.i=@"
+                + domain_pattern
+                + r"(?:\s+header\.[sb]=\S+)*",
+                part,
+            )
+            for part in signatures
+        )
+    )
 
 
 def validation(
@@ -713,6 +774,8 @@ def validation(
     auth = headers["authentication-results"][0].lower().strip()
     if not auth.startswith("mx.google.com;"):
         return platform, "authentication"
+    if platform == "handshake":
+        return platform, "" if _handshake_aligned(auth, sender) else "authentication"
     aligned = re.search(
         r"(?:^|;)\s*dmarc=pass\b[^;]*?\bheader\.from=([\w.-]+)(?=\s|;|$)", auth
     )

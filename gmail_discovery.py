@@ -13,6 +13,7 @@ from pathlib import Path
 import gmail_auth
 import gmail_efinancial as ef
 import gmail_glassdoor as gd
+import gmail_handshake as hs
 import gmail_indeed as indeed
 import gmail_linkedin as li
 from gmail_alerts import PARSER, Alert, combine, scan, valid_title
@@ -174,6 +175,8 @@ class Batch:
                 if self._fresh(c):
                     old = evidence.get(c.message, {})
                     record = asdict(c) | {"parser": PARSER}
+                    if not c.handshake_version:
+                        record.pop("handshake_version")
                     if not c.linkedin_version:
                         record.pop("linkedin_version")
                     previous = old.get("history", [])
@@ -304,6 +307,55 @@ class Batch:
             "gmail_duplicates": count - len(fresh) + len(fresh & duplicates),
             "gmail_errors": self.errors,
         }
+
+
+def handshake_recovery(
+    db: sqlite3.Connection,
+    replay: dict[str, list[Alert]],
+    approved: dict[str, set[str]],
+) -> Batch:
+    """Prepare one explicit, authenticated replay of at most two rejected digests.
+
+    The caller supplies independently verified canonical URLs per message.
+    Fail closed before screening. No mailbox access, automatic retry or
+    replacement of coverage evidence. Store only after normal queue checks.
+    """
+    if not 1 <= len(approved) <= 2 or not replay.keys() <= approved.keys():
+        raise ValueError("Unexpected Handshake replay scope")
+    coverage, seen = Coverage.load(db)
+    messages: dict[str, list[Alert]] = {}
+    for key, cards in replay.items():
+        if db.execute(
+            "SELECT 1 FROM gmail_messages WHERE message_id=?", (key,)
+        ).fetchone():
+            continue
+        prior = seen.get(coverage.fingerprint(key))
+        if prior not in (["handshake", "authentication"], ["handshake", "subject"]):
+            raise ValueError("Unrecognized Handshake rejection")
+        if (
+            not 1 <= len(cards) <= 40
+            or len(cards) != len(approved[key])
+            or {c.url for c in cards} != approved[key]
+            or any(
+                c.message != key
+                or c.platform != hs.PROVIDER
+                or c.handshake_version != hs.VERSION
+                or c.parser != PARSER
+                or not c.url
+                or hs.destination(c.url) != c.url
+                or c.conflict
+                or not valid_title(c.title)
+                or not c.employer
+                or not c.location
+                for c in cards
+            )
+        ):
+            raise ValueError("Incomplete or disputed Handshake replay")
+        messages[key] = cards
+    batch = Batch(messages)
+    if batch.conflicts:
+        raise ValueError("Conflicting Handshake digests")
+    return batch
 
 
 def linkedin_targets(db: sqlite3.Connection) -> dict[str, set[str]]:
