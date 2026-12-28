@@ -557,6 +557,7 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
         prior: dict[str, list[Alert]] = {}
         disputed: dict[str, set[str]] = {}
         retry: set[str] = set()
+        extracted: set[str] = set()
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='gmail_postings'"
         ).fetchone():
@@ -589,6 +590,7 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
                         if c.message in seen and c.message not in parsed
                     )
                 for card in cards:
+                    extracted.add(card.message)
                     if card.platform == ef.PROVIDER and (
                         number := ef.identifier(card.url)
                     ):
@@ -622,12 +624,12 @@ def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
                         saved.append(card)
     # Empty observations are skipped at the current version but can be
     # reconsidered inside the normal search window on a future parser upgrade.
-    # A rejected v4 retry can have a registry entry even though its body
-    # was never read. Only revisit it if returned by the bounded sender query.
+    # Rejected retries can have a message marker without any extracted postings.
+    # Once evidence exists, only explicit revision retries may reopen a digest.
     for key in seen.copy():
         observation = observations.get(coverage.fingerprint(key))
         if observation and (
-            observation[1] in {"sender", "subject"}
+            (key not in extracted and observation[1] in {"sender", "subject"})
             or (key not in parsed and observation[1] in {"unsupported", "no_urls"})
         ):
             seen.discard(key)

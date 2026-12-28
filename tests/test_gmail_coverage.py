@@ -249,3 +249,111 @@ def test_timeout_is_unavailable_not_empty(
     assert "Worker time limit reached" in output and "indeed\t-" in output
     providers(path)
     assert "indeed\t0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "provider,reason", [("handshake", "subject"), ("linkedin", "sender")]
+)
+def test_recovered_rejection_does_not_spend_a_slot(tmp_path, provider, reason):
+    path = tmp_path / "leads.sqlite3"
+    card = alerts.Alert(
+        "recovered",
+        "date",
+        provider,
+        URLS[provider],
+        "Research Scientist",
+        "Example",
+        "Boston",
+        parser=alerts.PARSER,
+    )
+    previous = Coverage()
+    for key, outcome in [
+        ("recovered", reason),
+        ("unresolved", reason),
+        ("ordinary", "parsed"),
+    ]:
+        previous.observe(key, provider, outcome, {})
+    with closing(sqlite3.connect(path)) as db, db:
+        Batch({"recovered": [card], "ordinary": [], "unresolved": []}).store(db)
+        previous.save(db, alerts.PARSER)
+    requests = []
+    candidates = [
+        "recovered",
+        "ordinary",
+        "unresolved",
+        *(f"new{i}" for i in range(19)),
+    ]
+
+    def handler(req):
+        if "q" in req.url.params:
+            return httpx.Response(
+                200, json={"messages": [{"id": k} for k in candidates]}
+            )
+        assert req.url.params["format"] == "metadata"
+        key = req.url.path.split("/")[-1]
+        requests.append(key)
+        return httpx.Response(
+            200,
+            json={
+                "id": key,
+                "internalDate": int(time.time() * 1000),
+                "sizeEstimate": 100,
+                "payload": {"headers": []},
+            },
+        )
+
+    for _ in range(2):
+        requests.clear()
+        with (
+            patch.object(alerts.gmail_auth, "connected", return_value=True),
+            patch.object(alerts.gmail_auth, "access", return_value="synthetic"),
+            patch("gmail_discovery.retrieve", return_value=[]),
+            patch.object(
+                alerts.httpx,
+                "Client",
+                return_value=httpx.Client(transport=httpx.MockTransport(handler)),
+            ),
+        ):
+            batch = collect(tmp_path, path, [])
+        assert requests == candidates[2:]
+        assert batch.examined == 20 and batch.coverage.counts[provider]["skipped"] == 2
+        assert previous.fingerprint("recovered") not in batch.coverage.observations
+        with closing(sqlite3.connect(path)) as db, db:
+            batch.record_coverage(db)
+            assert Coverage.load(db)[1][previous.fingerprint("recovered")] == [
+                provider,
+                reason,
+            ]
+
+
+def test_explicit_recovery_respects_pause_despite_old_rejection(tmp_path):
+    path = tmp_path / "leads.sqlite3"
+    provider = "efinancialcareers"
+    previous = Coverage()
+    with closing(sqlite3.connect(path)) as db, db:
+        for i, key in enumerate(["failed", "paused"]):
+            previous.observe(key, provider, "subject", {})
+            card = alerts.Alert(
+                key,
+                "date",
+                provider,
+                URLS[provider] + str(i),
+                "Research Scientist",
+                parser=alerts.PARSER,
+                ef_version=1,
+            )
+            Batch({key: [card]}).store(db)
+        previous.save(db, alerts.PARSER)
+        db.execute(
+            "ALTER TABLE gmail_messages ADD COLUMN ef_v2_failures INTEGER DEFAULT 1"
+        )
+        db.execute(
+            "UPDATE gmail_messages SET ef_v2_failures=2 WHERE message_id='paused'"
+        )
+    with (
+        patch("gmail_discovery.scan", return_value=({}, 0, 0)) as scan,
+        patch("gmail_discovery.retrieve", return_value=[]),
+    ):
+        collect(tmp_path, path, [])
+    assert scan.call_args.kwargs["retry"] == ("failed",)
+    assert scan.call_args.args[1] == {"paused"}

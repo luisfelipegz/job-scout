@@ -162,8 +162,10 @@ and `notifications.joinhandshake.com`, a Google DMARC pass for
 `joinhandshake.com` requires both DKIM and SPF passes matching the exact
 sender subdomain. A mail service signature alone is insufficient.
 Subject recognition is heuristic. A match does not guarantee extractable cards.
-Earlier sender or subject rejections can be reconsidered within the same search
-window. Successfully processed unchanged messages remain skipped.
+Earlier sender or subject rejections can be reconsidered within the search
+window if the message has no stored posting evidence. After successful
+extraction, historical rejection diagnostics remain available without
+consuming another processing slot. Explicit parser revision retries still apply.
 Broader candidate retrieval can spend more of the shared metadata allowance
 on rejected messages. Check the provider diagnostics below for contention.
 
