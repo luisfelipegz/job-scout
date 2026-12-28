@@ -407,6 +407,19 @@ An unsuccessful lookup retains the existing record. A successful assessment
 that fails eligibility or selection leaves the record outside the active queue.
 Only confirmed associations can proceed through the usual training checks.
 
+### Offline preliminary screening audit
+
+From the repository root, run `PYTHONPATH="$PWD/src" python screening_audit.py`
+with the private registry, profiles and frozen technical-1 controls available.
+Use a consistent snapshot without pending WAL writes. The command replaces
+three ignored files under `private/phase4a/`. Preserve the original snapshot
+before rerunning. A replays production, B and C expand title vocabulary,
+and D holds selected cases for more evidence. `screening_calibration.py`
+reproduces the historical D/E comparison and selection with matching private
+inputs. It overwrites derived files. Use only on a disposable snapshot.
+These are offline projections. Historical technical grades do not establish
+preliminary relevance. Employer/title matches alone cannot verify a description.
+
 ### Offline employer matching
 
 Inspect active Limited Information leads from the repository root. Keep the
@@ -482,6 +495,18 @@ Sheets CLI and daily sync hook are retired. Historical modules and local links
 remain. Preserve any [legacy recovery journals](docs/SHEETS.md).
 
 ## Development
+
+### Permanent calibration policy
+
+Manual calibration is closed. Do not request new samples, ratings exercises,
+competency questionnaires or repeated preference confirmations. Never require
+such work for development, evaluation or deployment. Use existing evidence,
+automated checks and feedback arising naturally from ordinary use.
+Keep investigation interest, technical qualifications, eligibility, availability,
+personal preferences and application decisions separate. Silence carries no
+negative signal. Applications, archives, skips and exclusions do not establish
+qualification labels. Keep private judgments outside Git and training inputs.
+Document uncertainty and choose conservative defaults.
 
 Run these offline checks from the repository root. The ML environment also
 needs pytest for the second test command.
