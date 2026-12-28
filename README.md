@@ -435,11 +435,27 @@ can return the existing preliminary group. `evidence_required` and `excluded`
 return no group. Unrecognized restrictions block investigation. The function
 uses the original preliminary signals and has no dependency on audit data.
 
-Ordinary discovery does not call this function. Future persistence should
-reference the original posting key, provider and evidence, keep ordered gates,
-matched title evidence, protections and decision version, and recheck identity
-and eligibility when evidence or settings change. Storage, retrieval, historical
-reconsideration and publication are pending separate integration.
+### Automatic reconsideration
+
+Each **Discover More Jobs** run automatically matches promising previously excluded alerts against employer feeds already
+retrieved. There are no extra searches, background tasks or manual review steps.
+The original alert registry remains the source of evidence. An unambiguous
+match must pass normal employer screening before it can appear in the queue.
+
+A complete current board can also supply a previously unselected Legacy
+posting with no application or feedback. An existing lead withheld by automatic
+employer assessment can return in place. Applications, manual archives and
+existing duplicate protections take precedence. Historical descriptions alone
+cannot establish that a position is open. Unmatched alerts can wait for a
+later feed or corrected metadata.
+
+A small private `reconsider_cache` table in the leads database records decision
+fingerprints and outcomes in the same transaction as discovery. Unsuccessful
+assessments are retried when posting evidence, profile, settings, effective
+Skills or active model change. Bump `web_reconsider.RULES` for assessment
+changes outside the settings signature. fit-v3 still selects opportunities.
+Skills and feedback-informed model updates affect neural ordering, and cannot
+override eligibility, internship or geographic restrictions.
 
 ### Offline employer matching
 
@@ -516,6 +532,10 @@ Sheets CLI and daily sync hook are retired. Historical modules and local links
 remain. Preserve any [legacy recovery journals](docs/SHEETS.md).
 
 ## Development
+
+Prioritize practical improvements in ordinary use, keep implementation small,
+preserve opportunities for reassessment with stronger evidence, and retain
+offline tests, privacy safeguards and independently reviewed checkpoints.
 
 ### Permanent calibration policy
 

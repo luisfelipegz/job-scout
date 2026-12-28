@@ -131,6 +131,9 @@ def test_live_path_offline(files: tuple[Path, Path, Path]) -> None:
     result = scan(files, *jobs)
     assert result == {
         "examined": 9,
+        "held_matches": 0,
+        "waiting": 0,
+        "returned": 0,
         "priority": 1,
         "review": 1,
         "known": 6,
@@ -152,7 +155,8 @@ def test_live_path_offline(files: tuple[Path, Path, Path]) -> None:
     groups = queues(leads)
     assert len(groups["Priority"]) == 1
     assert [r["Job Scout ID"] for r in groups["Review"]] == ["-2", "1"]
-    assert scan(files, *jobs)["known"] == 8
+    # The previously rejected office role is also cached.
+    assert scan(files, *jobs)["known"] == 9
     archive_lead(leads, groups["Priority"][0], "Other")
     assert scan(files, JOB, SECOND)["known"] == 2
     assert not queues(leads)["Priority"]
@@ -754,7 +758,13 @@ def test_expanded_feeds(
         assert len(result["errors"]) == 2
         saved = files[2].read_bytes()
         again = worker.discover(*files, companies, settings)
-        assert again["known"] == 24 and again["priority"] == again["review"] == 0
+        # The sponsorship exclusion is cached alongside the 24 prior skips.
+        assert again["known"] == 25 and again["priority"] == again["review"] == 0
+        with closing(worker.readonly(files[2])) as db:
+            assert db.execute(
+                "SELECT outcome FROM reconsider_cache WHERE identity=?",
+                ("feed:" + json.dumps(["lever", "rigetti", "blocked"]),),
+            ).fetchone() == ("unselected",)
         assert saved == files[2].read_bytes()
         send.assert_not_called()
     with closing(sqlite3.connect(files[2])) as db:
@@ -2266,3 +2276,244 @@ def test_efinancial_aligned_protected_roles(files):
         assert db.execute(
             "SELECT count(*) FROM gmail_postings WHERE outcome='application duplicate'"
         ).fetchone() == (2,)
+
+
+def _held(files):
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+
+    card = Alert(
+        "msg",
+        "date",
+        "linkedin",
+        "https://www.linkedin.com/jobs/view/912345",
+        "Applied Researcher",
+        JOB.company,
+        "New York",
+    )
+    with patch(
+        "gmail_discovery.optional", return_value=Batch(messages={"msg": [card]})
+    ):
+        assert scan(files)["waiting"] == 1
+    return replace(JOB, title=card.title, description=JOB.description * 3)
+
+
+def test_reconsider_held(files, monkeypatch):
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    job = _held(files)
+    bad = replace(
+        job, description=job.description + " We do not offer visa sponsorship."
+    )
+    assert scan(files, bad)["returned"] == 0
+    with patch.object(daily.Settings, "assess", side_effect=AssertionError):
+        assert scan(files, bad)["priority"] == 0
+    result = scan(files, job)
+    assert result["returned"] == result["priority"] == 1
+    row = queues(files[2], files[1])["Priority"][0]
+    assert row["Original description"] == job.description
+    assert row["Enrichment confidence"] == "high"
+    assert row["Employer URL"] == job.url
+    assert "linkedin" in row["Application URL"]
+    assert scan(files, job)["priority"] == 0
+
+
+def test_return_hidden(files, monkeypatch):
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    old = _preliminary(files)
+    job = replace(JOB, description=JOB.description * 3)
+    scan(
+        files,
+        replace(
+            job, description=job.description + " We do not offer visa sponsorship."
+        ),
+    )
+    assert _saved(files)["Enrichment excluded"] == "yes"
+    scan(files, job)
+    assert queues(files[2], files[1])["Priority"][0]["Job Scout ID"] == "-50"
+    assert _saved(files)["Notes"] == old["Notes"]
+
+
+@pytest.mark.parametrize("block", ["applied", "archive", "linked", "dismissed"])
+def test_reconsider_honors_protection(files, monkeypatch, block):
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    old = _preliminary(files)
+    job = replace(JOB, description=JOB.description * 3)
+    scan(
+        files,
+        replace(
+            job, description=job.description + " We do not offer visa sponsorship."
+        ),
+    )
+    if block == "applied":
+        with closing(sqlite3.connect(files[1])) as db, db:
+            db.execute(
+                "UPDATE applications SET company=?,position=?", (JOB.company, JOB.title)
+            )
+    else:
+        row = _saved(files)
+        if block == "archive":
+            row.update(
+                {"Archive reason": "Not interested", "Archived UTC": "2026-01-01"}
+            )
+        if block == "dismissed":
+            row["Lead status"] = "Dismissed"
+        with closing(sqlite3.connect(files[2])) as db, db:
+            db.execute(
+                "UPDATE leads SET fields=?,application_ref=? WHERE job_id=-50",
+                (json.dumps(row), "a" if block == "linked" else None),
+            )
+    before = _saved(files)
+    result = scan(files, job)
+    assert result["returned"] == result["priority"] == result["review"] == 0
+    assert before == _saved(files) and before["Notes"] == old["Notes"]
+
+
+def test_reconsider_known_employer(files, monkeypatch):
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    job = _held(files)
+    with closing(sqlite3.connect(files[0])) as db, db:
+        db.execute("ALTER TABLE jobs ADD COLUMN queue TEXT DEFAULT 'review'")
+        db.execute("ALTER TABLE jobs ADD COLUMN feedback TEXT DEFAULT 'unseen'")
+        db.execute("ALTER TABLE jobs ADD COLUMN application TEXT DEFAULT 'none'")
+        db.execute("UPDATE jobs SET external_id=?,feedback='dismissed'", (job.job_id,))
+    assert scan(files, job)["priority"] == 0
+    with closing(sqlite3.connect(files[0])) as db, db:
+        db.execute("UPDATE jobs SET feedback='unseen'")
+    assert scan(files, job)["priority"] == 1
+    assert scan(files, job)["priority"] == 0
+
+
+@pytest.mark.parametrize("change", ["model", "skills", "rules"])
+def test_reconsider_material_change(files, monkeypatch, change):
+    import web_reconsider as retry
+
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    job = _held(files)
+    assess = daily.Settings.assess
+    with patch.object(
+        daily.Settings,
+        "assess",
+        lambda self, j: replace(assess(self, j), queue="audit"),
+    ):
+        assert scan(files, job)["priority"] == 0
+    with (
+        patch.object(daily.Settings, "assess", side_effect=AssertionError),
+        patch.object(retry, "decide", side_effect=AssertionError),
+    ):
+        scan(files, job)
+    if change == "model":
+        monkeypatch.setattr(worker.web_shadow, "state", lambda _: {"active": "a" * 64})
+    elif change == "skills":
+        with closing(sqlite3.connect(files[0])) as db, db:
+            db.execute("CREATE TABLE skill_inventory(id)")
+        monkeypatch.setattr(
+            retry.skill_bank,
+            "load_skills",
+            lambda _: [
+                retry.skill_bank.Skill(
+                    "test", "Python", "Example", "advanced", "working", (), True, True
+                )
+            ],
+        )
+    else:
+        monkeypatch.setattr(retry, "RULES", "test-next")
+    assert scan(files, job)["returned"] == 1
+
+
+def test_reconsider_atomic(files, monkeypatch):
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    job = _held(files)
+    with (
+        patch.object(worker.retry.Replay, "save", side_effect=sqlite3.OperationalError),
+        pytest.raises(sqlite3.OperationalError),
+    ):
+        scan(files, job)
+    assert scan(files, job)["returned"] == 1
+
+
+def test_reconsider_recovered_location(files, monkeypatch):
+    from gmail_alerts import Alert
+    from gmail_discovery import Batch
+
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    card = Alert(
+        "msg",
+        "date",
+        "linkedin",
+        "https://www.linkedin.com/jobs/view/912345",
+        "Applied Researcher",
+        JOB.company,
+        "",
+    )
+    job = replace(JOB, title=card.title, description=JOB.description * 3)
+    with closing(sqlite3.connect(files[0])) as db, db:
+        db.execute("ALTER TABLE jobs ADD COLUMN queue TEXT DEFAULT 'review'")
+        db.execute("ALTER TABLE jobs ADD COLUMN feedback TEXT DEFAULT 'unseen'")
+        db.execute("ALTER TABLE jobs ADD COLUMN application TEXT DEFAULT 'none'")
+        db.execute("UPDATE jobs SET external_id=?", (job.job_id,))
+    with patch(
+        "gmail_discovery.optional", return_value=Batch(messages={"msg": [card]})
+    ):
+        assert scan(files, job)["returned"] == 0
+    better = replace(card, location="New York", message="updated")
+    with patch(
+        "gmail_discovery.optional", return_value=Batch(messages={"updated": [better]})
+    ):
+        assert scan(files, job)["returned"] == 1
+    row = queues(files[2], files[1])["Priority"][0]
+    assert len(json.loads(row["Gmail alerts"])) == 2
+
+
+def test_reconsider_review(files, monkeypatch):
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    job = _held(files)
+    result = scan(
+        files, replace(job, description=job.description.replace("Early career.", ""))
+    )
+    assert result["returned"] == result["review"] == 1
+    assert result["priority"] == 0
+
+
+def test_reconsider_no_approval(files, monkeypatch):
+    monkeypatch.setattr(worker, "RECONSIDER", False)
+    with patch.object(worker.retry, "Replay", side_effect=AssertionError):
+        scan(files)
+    with closing(worker.readonly(files[2])) as db:
+        assert not db.execute("PRAGMA table_info(reconsider_cache)").fetchone()
+
+
+@pytest.mark.parametrize(
+    "case", ["audit", "feedback", "application", "partial", "short", "review"]
+)
+def test_reconsider_legacy_feed(files, monkeypatch, case):
+    monkeypatch.setattr(worker, "RECONSIDER", True)
+    with closing(sqlite3.connect(files[0])) as db, db:
+        db.execute("ALTER TABLE jobs ADD COLUMN queue TEXT DEFAULT 'audit'")
+        db.execute("ALTER TABLE jobs ADD COLUMN feedback TEXT DEFAULT 'unseen'")
+        db.execute("ALTER TABLE jobs ADD COLUMN application TEXT DEFAULT 'none'")
+        db.execute("UPDATE jobs SET external_id=?", (JOB.job_id,))
+        if case == "feedback":
+            db.execute("UPDATE jobs SET feedback='dismissed'")
+        if case == "application":
+            db.execute("UPDATE jobs SET application='applied'")
+        if case == "review":
+            db.execute("UPDATE jobs SET queue='review'")
+    job = replace(JOB, description="short" if case == "short" else JOB.description * 3)
+    if case == "partial":
+        settings = daily.load_settings(
+            argparse.Namespace(
+                profile=ROOT / "examples/profile.example.toml",
+                search=ROOT / "examples/search.example.toml",
+                priority=None,
+            )
+        )
+        with patch.object(
+            worker,
+            "retrieve",
+            return_value=[(COMPANY, FetchResult((job,), "partial", 1, 0))],
+        ):
+            result = worker.discover(*files, [COMPANY], settings)
+    else:
+        result = scan(files, job)
+    assert result["priority"] == result["returned"] == int(case == "audit")
+    assert result["review"] == 0

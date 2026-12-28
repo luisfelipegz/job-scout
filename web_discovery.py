@@ -15,6 +15,7 @@ import gmail_discovery
 import lead_recovery as recovery
 import web_archives
 import web_enrichment as enrichment
+import web_reconsider as retry
 import web_shadow
 from application_bank import DATABASE
 from gmail_alerts import combine, valid_title
@@ -23,6 +24,7 @@ from job_scout.config import Company, load_companies
 from job_scout.models import JobPosting
 from job_scout.posting_identity import name, role, urls
 from job_scout.retrieval import retrieve
+from job_scout.skills.market import quality
 from job_scout.views import Opportunity
 from lead_bank import (
     HEADERS,
@@ -36,6 +38,7 @@ from lead_bank import (
     selection,
 )
 
+RECONSIDER = True
 BOARD_FILE = Path(__file__).with_name("web_boards.toml")
 
 
@@ -216,6 +219,10 @@ def _discover(
             else:
                 errors.append(f"{board_key[1]} unavailable or restricted")
         known = legacy_index(db)
+        signature = (
+            retry.context(legacy, db, settings) if RECONSIDER else settings.signature
+        )
+        untouched = retry.retryable(db) if RECONSIDER else {}
         historical: dict[int, str] = {}
         tokens: dict[int, str] = {}
         if any(r[1] == "id" for r in db.execute("PRAGMA table_info(jobs)")):
@@ -283,18 +290,46 @@ def _discover(
                 alerts.outcomes[k] = "application duplicate"
         received.extend((job, datetime.now(UTC)) for job in alerts.extra)
         complete.update(alerts.complete_boards)
+    replay = None
+    waiting: list[Lead] = []
+    hidden: list[Lead] = []
+    if RECONSIDER:
+        with closing(readonly(leads)) as local:
+            replay = retry.Replay(local)
+            reserved = retry.existing_roles(local)
+            waiting = replay.waiting(local, alerts, history, settings, reserved.copy())
+            hidden = [
+                row
+                for group, row in selection(local, history)
+                if group == "Other" and retry.hidden(row)
+            ]
     candidates_for_matching = (
         [recovery.indeed_candidate(r, alerts, history, settings) for r in previous]
         if alerts
         else previous
     )
     plans, blocked = enrichment.plan(
-        candidates_for_matching,
+        candidates_for_matching + hidden,
         [job for job, _ in received],
         configured,
         complete,
         history,
     )
+    # Excluded alerts can supply provenance but never block unrelated new feed jobs.
+    matches, _ = (
+        enrichment.plan(
+            waiting, [j for j, _ in received], configured, complete, history
+        )
+        if waiting
+        else ({}, set())
+    )
+    for token in plans.keys() | blocked:
+        matches.pop(token, None)
+    if alerts:
+        for j in alerts.extra:
+            token = enrichment.identity(j)
+            if token in matches and matches[token].confidence == "high":
+                matches.pop(token)
     # Mail-only lookups return a filtered feed and cannot prove uniqueness.
     if alerts:
         blocked.update(
@@ -303,18 +338,42 @@ def _discover(
             if (candidate := plans.get(enrichment.identity(j)))
             and candidate.confidence == "high"
         )
+    # Only a complete current board may revive an untouched Legacy machine exclusion.
+    # Existing Web records have their own update and archive paths.
+    retry_tokens = set()
+    if replay:
+        for posting, _ in received:
+            token = enrichment.identity(posting)
+            if (
+                token in untouched
+                and (untouched[token] or token in matches)
+                and (posting.source, posting.board_id) in complete
+                and token in web
+                and quality(posting.description) == "usable"
+                and role(posting.company, posting.title) not in reserved
+                and not posting_keys(posting).intersection(archives.index)
+            ):
+                retry_tokens.add(token)
     for job, retrieved_at in received:
         ref = alerts.match(job) if alerts else ""
         keys = posting_keys(job)
         token = enrichment.identity(job)
         plan = plans.get(token)
         reopening = None if plan else archives.match(job, complete, history)
+        match = None if reopening else matches.get(token)
+        retry_known = token in retry_tokens
         if (
             token in processed
             or token in blocked
-            or (plan and plan.unchanged(job, settings.signature))
+            or (
+                plan
+                and plan.unchanged(
+                    job,
+                    signature if retry.hidden(plan.original) else settings.signature,
+                )
+            )
             or ref in submitted_refs
-            or (keys & known and not plan and not reopening)
+            or (keys & known and not plan and not reopening and not retry_known)
             or history.matches(job.company, job.title, keys)
         ):
             skipped += 1
@@ -329,13 +388,31 @@ def _discover(
         if not job.description or not job.description.strip():
             errors.append(f"{job.company}: missing description")
             continue
+        fingerprint = (
+            retry.digest(
+                signature,
+                storage.fingerprint(job),
+                match.original["Posting key"] if match else None,
+                match.confidence if match else None,
+            )
+            if replay
+            else ""
+        )
+        if (
+            replay
+            and not plan
+            and not reopening
+            and replay.cache.get("feed:" + token) == (fingerprint, "unselected")
+        ):
+            skipped += 1
+            continue
         processed.add(token)
         try:
             result = settings.assess(job)
             if reopening:
                 reconsidered[token] = reopening["Job Scout ID"]
         except Exception:
-            if plan or reopening:
+            if plan or reopening or match:
                 errors.append("Employer assessment unavailable; previous lead retained")
                 continue
             if not alerts or job not in alerts.extra:
@@ -351,10 +428,13 @@ def _discover(
             and result.priority.value is not None
         ):
             candidates.append((result, retrieved_at))
+        elif replay and not reopening and not plan:
+            replay.pending["feed:" + token] = (fingerprint, "unselected")
     changed = {
         plans[enrichment.identity(r.job)].original["Job Scout ID"]
         for r, _ in candidates
         if enrichment.identity(r.job) in plans
+        and not retry.hidden(plans[enrichment.identity(r.job)].original)
     }
     replacing = {ranking_key(r) for r in previous if r["Job Scout ID"] in changed}
     eligible = [(k, v) for k, v in eligible if k not in replacing]
@@ -404,6 +484,7 @@ def _discover(
             }
 
         before = active_roles()
+        reserved = retry.existing_roles(db) if replay else set()
         restored: set[str] = set()
         inserted: set[str] = set()
         from_mail: dict[str, str] = {}
@@ -438,9 +519,27 @@ def _discover(
             ):
                 skipped += 1
                 continue
-            if (keys & known and not plan and not reopening) or history.matches(
-                row.job.company, row.job.title, keys
+            match = None if reopening else matches.get(token)
+            retry_known = (
+                token in retry_tokens
+                and role(row.job.company, row.job.title) not in reserved
+                and not keys.intersection(archives.index)
+            )
+            if match and (
+                history.matches(
+                    match.original["Employer"],
+                    match.original["Job title"],
+                    {match.original["Posting key"]},
+                )
+                or role(row.job.company, row.job.title) in before
+                or match.original["Posting key"] in archives.index
+                or keys.intersection(archives.index)
             ):
+                skipped += 1
+                continue
+            if (
+                keys & known and not plan and not reopening and not retry_known
+            ) or history.matches(row.job.company, row.job.title, keys):
                 skipped += 1
                 continue
             if plan:
@@ -467,7 +566,12 @@ def _discover(
                     or history.matches(
                         old["Employer"], old["Job title"], recovery.identities(old)
                     )
-                    or lead_group(old) not in ("Priority", "Review")
+                    or (
+                        lead_group(old) not in ("Priority", "Review")
+                        and not (
+                            replay and retry.hidden(old) and retry.hidden(plan.original)
+                        )
+                    )
                 ):
                     continue
             elif reopening:
@@ -475,7 +579,14 @@ def _discover(
             else:
                 key -= 1
                 identity = key
-            lead = new_lead(row, identity, settings.signature, retrieved_at)
+            lead = new_lead(
+                row,
+                identity,
+                signature
+                if plan and row.queue not in ("priority", "review")
+                else settings.signature,
+                retrieved_at,
+            )
             ref = alerts.match(row.job) if alerts else ""
             recovery.sources(
                 lead,
@@ -497,12 +608,44 @@ def _discover(
                     website=bool(keys & web),
                     cards=alerts.links[ref] if alerts and ref else None,
                 )
+                if (
+                    replay
+                    and retry.hidden(plan.original)
+                    and not old.get("Enrichment excluded")
+                ):
+                    inserted.add(str(identity))
+                    additions["returned"] += 1
                 lead = old
                 additions[
                     "enriched"
                     if plan.original.get("Evaluation") == "preliminary"
                     else "reassessed"
                 ] += 1
+            elif match:
+                original = match.original
+                full = lead.copy()
+                lead["Gmail alerts"] = original["Gmail alerts"]
+                if alerts and ref:
+                    recovery.sources(lead, cards=alerts.links[ref])
+                discovery_url = original["Application URL"]
+                lead["Application URL"] = discovery_url
+                lead["Source keys"] = json.dumps(
+                    sorted(
+                        keys
+                        | {original["Posting key"], storage.canonical(discovery_url)}
+                    )
+                )
+                enrichment.apply(lead, full, match, row)
+                recovery.sources(lead, website=bool(keys & web))
+                if alerts and original["Posting key"] in alerts.links:
+                    origin = original["Posting key"]
+                    alerts.outcomes[origin] = f"lead {identity}"
+                    alerts.full_recommendations.add(origin)
+                    alerts.enriched.add(origin)
+                    from_mail.setdefault(str(identity), origin)
+                additions["returned"] += 1
+            elif retry_known:
+                additions["returned"] += 1
             elif reopening:
                 lead = web_archives.reopen(reopening, lead)
                 recovery.sources(
@@ -530,7 +673,11 @@ def _discover(
                     (identity, json.dumps(lead, sort_keys=True)),
                 )
 
+            if replay:
+                reserved.add(role(row.job.company, row.job.title))
             known.update(keys)
+            if match:
+                known.update(recovery.identities(lead))
         if alerts and (alerts.messages or alerts.recovered):
             for ref, cards in alerts.links.items():
                 if ref in alerts.outcomes:
@@ -575,6 +722,8 @@ def _discover(
                 errors.append("Gmail registry unavailable. Messages will be retried.")
                 alerts.errors += 1
             db.execute("RELEASE alerts")
+        if replay:
+            replay.save(db)
         # Multiple source observations may represent just one new recommendation.
         for pair, (bucket, identifier) in active_roles().items():
             if pair in before or identifier not in inserted:
@@ -603,6 +752,15 @@ def _discover(
             db.execute("DELETE FROM web_order")
             db.executemany("INSERT INTO web_order VALUES (?,?)", scores.items())
     return {
+        **(
+            {
+                "held_matches": len(matches),
+                "returned": additions["returned"],
+                "waiting": len(waiting),
+            }
+            if replay
+            else {}
+        ),
         **(alerts.summary() if alerts else {}),
         "examined": examined,
         "neural": additions["neural"],
