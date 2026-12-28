@@ -11,20 +11,20 @@ from gmail_alerts import PARSER, Alert, combine, valid_title
 from gmail_discovery import Batch, reference
 from job_scout.daily import Settings
 from job_scout.discovery import NON_ROLE, broaden, tags
-from job_scout.filtering import evaluate
+from job_scout.filtering import Decision, evaluate
 from job_scout.models import JobPosting
 from job_scout.posting_identity import role, urls
-from job_scout.priority import geography, seniority
+from job_scout.priority import Signal, geography, seniority
 from job_scout.screening import restrictions
 from lead_bank import HEADERS, Lead, Submissions, lead_group
 
 DIRECT = {"greenhouse", "lever", "ashby", "smartrecruiters", "workable", "recruitee"}
 
 
-def preliminary(card: Alert, settings: Settings) -> str | None:
-    """Use real alert text for screening only. Never construct a fit score."""
-    if not valid_title(card.title) or card.conflict or NON_ROLE.search(card.title):
-        return None
+def preliminary_inputs(
+    card: Alert, settings: Settings
+) -> tuple[JobPosting, Decision, str, dict[str, str], Signal, Signal]:
+    """Collect the existing screen signals without applying queue policy."""
     snippet = "\n".join(filter(None, (card.seniority, card.snippet)))
     job = JobPosting(
         card.platform,
@@ -49,6 +49,14 @@ def preliminary(card: Alert, settings: Settings) -> str | None:
     status, signals = restrictions(job, settings.access)
     geo = geography(job, settings.policy)
     level = seniority(job, settings.profile, settings.policy)
+    return job, decision, status, signals, geo, level
+
+
+def preliminary(card: Alert, settings: Settings) -> str | None:
+    """Use real alert text for screening only. Never construct a fit score."""
+    if not valid_title(card.title) or card.conflict or NON_ROLE.search(card.title):
+        return None
+    job, decision, status, signals, geo, level = preliminary_inputs(card, settings)
     if (
         decision.exclusions
         or status == "ineligible"

@@ -420,6 +420,27 @@ inputs. It overwrites derived files. Use only on a disposable snapshot.
 These are offline projections. Historical technical grades do not establish
 preliminary relevance. Employer/title matches alone cannot verify a description.
 
+### Evidence Required decision logic (Phase 4B.1)
+
+Phase 4A is complete. The approved Strategy E uses technical title evidence
+to identify selected category gaps, relevant internships and international
+roles worth investigating. Investigation interest establishes neither employer
+eligibility nor specialist qualifications. Geographic ranking stays unchanged.
+Generic financial analyst/trader titles can still fall outside these rules.
+
+The isolated `evidence_decision.decide(card, settings, protections=...)` function
+returns a versioned decision. Callers supply application, archive, duplicate
+and independently confirmed student eligibility protections. Only `continue`
+can return the existing preliminary group. `evidence_required` and `excluded`
+return no group. Unrecognized restrictions block investigation. The function
+uses the original preliminary signals and has no dependency on audit data.
+
+Ordinary discovery does not call this function. Future persistence should
+reference the original posting key, provider and evidence, keep ordered gates,
+matched title evidence, protections and decision version, and recheck identity
+and eligibility when evidence or settings change. Storage, retrieval, historical
+reconsideration and publication are pending separate integration.
+
 ### Offline employer matching
 
 Inspect active Limited Information leads from the repository root. Keep the
