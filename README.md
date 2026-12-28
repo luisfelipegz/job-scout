@@ -234,6 +234,34 @@ and outcome. Neither table stores message content, raw IDs, addresses or URLs.
 Unsupported and zero-link observations can be checked again within the search
 window after a parser version change.
 
+#### LinkedIn extraction and controlled recovery
+
+LinkedIn revision 1 runs alongside shared parser v4. It reads each informative
+posting anchor separately, keeps the title, employer, location, workplace mode
+and explicit compensation, and checks other representations of the same URL.
+An outer posting link keeps ownership of its table through nested same-ID
+title links, including rows after the inner link closes. Nested conflicting
+IDs are held for review. Social indicators and application buttons are
+excluded from identity evidence.
+A linked recommendation heading is contextual. A separate card for the same
+posting can still establish a recommendation.
+
+Historical replay is separate from normal discovery. `gmail_discovery.linkedin_targets`
+selects previously registered LinkedIn posting URLs by observation revision,
+including unversioned evidence in messages already marked v4.
+`linkedin_recovery` accepts previously authenticated replay results and
+prepares a batch without contacting Gmail or writing to SQLite. Review the
+batch before calling `Batch.store` in a transaction. Newly resolved evidence
+is held for separate screening. Replay does not update leads or applications.
+
+Replay replaces a message as a unit. Missing IDs, incomplete cards or
+conflicts block that message and submitted digests connected through shared
+posting IDs. Independent messages can still succeed in the same transaction.
+Two failed stored attempts pause revision 1 retries for an affected message. Superseded
+observations remain in private history. Successfully updated observations
+are excluded from subsequent revision 1 recovery. Search limits and sender
+authentication are unchanged.
+
 #### Glassdoor recovery
 
 Glassdoor revision 1 reads the employer, position, location and explicit

@@ -56,6 +56,7 @@ class Alert:
     indeed_version: int = 0
     glassdoor_version: int = 0
     glassdoor_recovered: bool = False
+    linkedin_version: int = 0
 
 
 def domain(host: str, root: str) -> bool:
@@ -176,6 +177,13 @@ def _assign(card: Alert, key: str, value: str) -> None:
                 "-", ""
             ).replace(" ", "") if match else ""
 
+        if card.platform == "linkedin" and card.linkedin_version:
+            from gmail_linkedin import compatible_place
+
+            merged = compatible_place(previous, value)
+            if merged:
+                card.location = merged
+                return
         city, mode = split_location(previous)
         other, style = split_location(value)
         if (not city or not other or city == other) and (
@@ -211,6 +219,7 @@ def combine(cards: list[Alert]) -> Alert:
         first.platform,
         first.url,
         parser=first.parser,
+        linkedin_version=max(c.linkedin_version for c in cards),
         ef_version=first.ef_version,
         glassdoor_version=first.glassdoor_version,
         glassdoor_recovered=first.glassdoor_recovered,
@@ -375,7 +384,12 @@ def bodies(part: Row, platform: str, depth: int = 0) -> list[tuple[bool, str]]:
     if mime == "text/plain":
         return [(False, raw)]
     return [
-        (True, raw if platform in {"indeed", "glassdoor"} else _flatten(raw, platform))
+        (
+            True,
+            raw
+            if platform in {"indeed", "glassdoor", "linkedin"}
+            else _flatten(raw, platform),
+        )
     ]
 
 
@@ -388,6 +402,8 @@ def _flatten(raw: str, platform: str) -> str:
 
 def fields(card: Alert, lines: list[str], *, heading: bool = False) -> None:
     plain = []
+    if card.platform == "linkedin":
+        from gmail_linkedin import TYPE
     for line in lines:
         if (
             not line
@@ -397,7 +413,9 @@ def fields(card: Alert, lines: list[str], *, heading: bool = False) -> None:
             or "http" in line.lower()
         ):
             continue
-        if match := LABEL.match(line):
+        if card.platform == "linkedin" and TYPE.fullmatch(line):
+            _assign(card, "employment_type", line)
+        elif match := LABEL.match(line):
             name, value = match.groups()
             name = name.lower()
             if name == "company":
@@ -453,6 +471,10 @@ def extract(payload: Row, platform: str, key: str, date: str) -> list[Alert]:
 def _extract(
     parts: list[tuple[bool, str]], platform: str, key: str, date: str
 ) -> list[Alert]:
+    if platform == "linkedin":
+        from gmail_linkedin import extract_cards as linkedin_cards
+
+        return linkedin_cards(parts, key, date)
     if platform == "glassdoor":
         from gmail_glassdoor import extract_cards
 

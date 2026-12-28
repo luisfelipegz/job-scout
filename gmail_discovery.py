@@ -14,6 +14,7 @@ import gmail_auth
 import gmail_efinancial as ef
 import gmail_glassdoor as gd
 import gmail_indeed as indeed
+import gmail_linkedin as li
 from gmail_alerts import PARSER, Alert, combine, scan, valid_title
 from gmail_coverage import Coverage
 from job_scout import daily, storage
@@ -66,6 +67,7 @@ class Batch:
     indeed_attempts: set[str] = field(default_factory=set)
     ef_attempts: set[str] = field(default_factory=set)
     ef_incomplete: set[str] = field(default_factory=set)
+    linkedin_incomplete: set[str] = field(default_factory=set)
 
     def card_key(self, card: Alert) -> str:
         key = reference(card.url)
@@ -149,7 +151,7 @@ class Batch:
         return ""
 
     def store(self, db: sqlite3.Connection) -> None:
-        if not self.messages and not self.recovered:
+        if not self.messages and not self.recovered and not self.linkedin_incomplete:
             return
         db.execute(
             "CREATE TABLE IF NOT EXISTS gmail_messages(message_id TEXT PRIMARY KEY)"
@@ -172,9 +174,12 @@ class Batch:
                 if self._fresh(c):
                     old = evidence.get(c.message, {})
                     record = asdict(c) | {"parser": PARSER}
+                    if not c.linkedin_version:
+                        record.pop("linkedin_version")
                     previous = old.get("history", [])
                     if old and (
                         old.get("parser", 0) < PARSER
+                        or old.get("linkedin_version", 0) < c.linkedin_version
                         or old.get("ef_version", 0) < c.ef_version
                         or old.get("indeed_version", 0) < c.indeed_version
                         or old.get("glassdoor_version", 0) < c.glassdoor_version
@@ -212,6 +217,19 @@ class Batch:
             "INSERT INTO gmail_messages(message_id,parser) VALUES (?,?) ON CONFLICT(message_id) DO UPDATE SET parser=excluded.parser WHERE parser<excluded.parser",
             [(m, PARSER) for m in self.messages],
         )
+
+        if self.linkedin_incomplete:
+            if not any(
+                r[1] == "linkedin_v1_failures"
+                for r in db.execute("PRAGMA table_info(gmail_messages)")
+            ):
+                db.execute(
+                    "ALTER TABLE gmail_messages ADD COLUMN linkedin_v1_failures INTEGER NOT NULL DEFAULT 0"
+                )
+            db.executemany(
+                "UPDATE gmail_messages SET linkedin_v1_failures=linkedin_v1_failures+1 WHERE message_id=? AND linkedin_v1_failures<2",
+                [(m,) for m in self.linkedin_incomplete],
+            )
 
         if self.ef_incomplete:
             if not any(
@@ -286,6 +304,115 @@ class Batch:
             "gmail_duplicates": count - len(fresh) + len(fresh & duplicates),
             "gmail_errors": self.errors,
         }
+
+
+def linkedin_targets(db: sqlite3.Connection) -> dict[str, set[str]]:
+    """Select only known LinkedIn observations. Shared v4 is not a recovery marker."""
+    columns = {r[1] for r in db.execute("PRAGMA table_info(gmail_messages)")}
+    if not columns or not db.execute("PRAGMA table_info(gmail_postings)").fetchone():
+        return {}
+    eligible = {r[0] for r in db.execute("SELECT message_id FROM gmail_messages")}
+    if li.VERSION == 1 and "linkedin_v1_failures" in columns:
+        eligible.difference_update(
+            r[0]
+            for r in db.execute(
+                "SELECT message_id FROM gmail_messages WHERE linkedin_v1_failures>=2"
+            )
+        )
+    targets: dict[str, set[str]] = {}
+    for key, raw in db.execute("SELECT posting_key,evidence FROM gmail_postings"):
+        for message, record in json.loads(raw).items():
+            url = record["url"]
+            if (
+                message in eligible
+                and record["platform"] == li.PROVIDER
+                and record.get("linkedin_version", 0) < li.VERSION
+                and url.startswith(li.PREFIX)
+                and url.removeprefix(li.PREFIX).isdigit()
+                and reference(url) == key
+            ):
+                targets.setdefault(message, set()).add(url)
+    return targets
+
+
+def linkedin_recovery(db: sqlite3.Connection, replay: dict[str, list[Alert]]) -> Batch:
+    """Prepare a bounded batch from explicitly supplied authenticated replay results.
+
+    No mailbox calls or automatic lookback exceptions. A missing message has
+    not been attempted. An empty parsed message is an unsuccessful attempt.
+    Store with Batch.store inside the caller's transaction after validation.
+    """
+    targets = linkedin_targets(db)
+    messages: dict[str, list[Alert]] = {}
+    incomplete = set()
+    for message, urls in targets.items():
+        if message not in replay:
+            continue
+        cards = replay[message]
+        # Fail closed for the whole message on missing, duplicate or shifted IDs.
+        if (
+            len(cards) != len(urls)
+            or {c.url for c in cards} != urls
+            or any(
+                c.message != message
+                or c.platform != li.PROVIDER
+                or c.linkedin_version != li.VERSION
+                or c.parser != PARSER
+                or c.conflict
+                or not li.complete(c)
+                for c in cards
+            )
+        ):
+            incomplete.add(message)
+            continue
+        messages[message] = cards
+    prior = []
+    outcomes = {}
+    for key in {reference(c.url) for group in messages.values() for c in group}:
+        raw, outcome = db.execute(
+            "SELECT evidence,outcome FROM gmail_postings WHERE posting_key=?", (key,)
+        ).fetchone()
+        outcomes[key] = outcome
+        for m, record in json.loads(raw).items():
+            if m not in messages:
+                prior.append(
+                    Alert(**{k: v for k, v in record.items() if k != "history"})
+                )
+    # A message is replaced as a unit. Propagate failures only through
+    # shared posting IDs, including transitive links between digests.
+    conflicts = Batch(messages, recovered=prior).conflicts
+    blocked = set(conflicts)
+    for m in incomplete:
+        blocked.update(reference(url) for url in targets[m])
+    while blocked:
+        related = {
+            m
+            for m, cards in messages.items()
+            if any(reference(c.url) in blocked for c in cards)
+        }
+        if not related:
+            break
+        for m in related:
+            blocked.update(reference(c.url) for c in messages.pop(m))
+        incomplete.update(related)
+    batch = Batch(
+        messages,
+        recovered=[c for c in prior if reference(c.url) not in blocked],
+        linkedin_incomplete=incomplete,
+        conflicts=conflicts,
+    )
+    for key in batch.links:
+        previous = outcomes[key]
+        card = combine(batch.links[key])
+        if not card.title:
+            batch.outcomes[key] = "Held: contextual heading"
+        elif previous.startswith(
+            ("Conflicting", "Incomplete", "Held: contextual heading")
+        ):
+            batch.outcomes[key] = "Held: pending screening"
+        else:
+            batch.outcomes[key] = previous
+    return batch
 
 
 def collect(home: Path, leads: Path, extra: list[Company]) -> Batch:
